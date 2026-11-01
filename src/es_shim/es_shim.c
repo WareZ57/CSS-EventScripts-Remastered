@@ -26,6 +26,14 @@
  *     lower-case symbolic link is created next to such folders when the shim loads (see
  *     make_lowercase_links); Python and scripts keep using the original path.
  *  6. Unloading. ES is unloaded (dlclose) together with this shim, as when the engine loaded it directly.
+ *  7. Respawning. es.spawnplayer did nothing any more on the current server (dead players stayed dead,
+ *     breaking GunGame deathmatch and every "respawn" addon). It is replaced by a call to the game's own
+ *     CCSPlayer::RoundRespawn, found by name in the symbol table of server_srv.so (see Respawning).
+ *  8. Event queue. ES copies each game event into a queue and sends itself "es__ep <event>" to handle it;
+ *     es__ep always takes the first event of the queue. When an addon fires an event while another one
+ *     is handled and more events arrive in the same command batch (GunGame changing its weapon order
+ *     from a cfg), the commands no longer come in queue order: ES then freed an event still queued and
+ *     crashed on it later. Each es__ep now first moves its own event to the front (see fix_event_queue).
  *
  * Build (32-bit, see src/es_shim/build.sh in the GitHub repository):
  *   gcc -m32 -O2 -Wall -Werror -shared -fPIC -fvisibility=hidden -mstackrealign -o es_shim.so es_shim.c -ldl
@@ -41,6 +49,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -133,6 +142,143 @@ static int in_es(void *fn)
     return fn && dladdr(fn, &info) && info.dli_fbase == es_base;
 }
 
+/* ── Respawning ───────────────────────────────────────────────────── */
+
+/*
+ * The functions of server_srv.so are not exported, but the file keeps its full symbol table
+ * (.symtab): it is read from the file and the addresses are relocated to the loaded library,
+ * the way SourceMod resolves its "@symbol" gamedata entries.
+ */
+#define METH_VARARGS 1
+typedef void *(*PlayerByUserIdFn)(int);
+typedef void (*RoundRespawnFn)(void *);
+typedef int (*ParseTupleFn)(void *, const char *, ...);
+typedef void *(*ObjectFn)(void *);
+typedef char *(*AsStringFn)(void *);
+typedef void (*DecRefFn)(void *);
+
+static PlayerByUserIdFn player_by_userid;
+static RoundRespawnFn round_respawn;
+static ParseTupleFn py_parse_tuple;
+static ObjectFn py_object_str;
+static AsStringFn py_as_string;
+static DecRefFn py_decref;
+static int *py_none;                /* _Py_NoneStruct, ob_refcnt first */
+
+struct server_lib {
+    char path[512];
+    uintptr_t base;
+};
+
+static int find_server_lib(struct dl_phdr_info *info, size_t size, void *data)
+{
+    struct server_lib *lib = data;
+    const char *name = info->dlpi_name;
+    (void)size;
+    if (name && strstr(name, "/cstrike/bin/server")) {
+        snprintf(lib->path, sizeof(lib->path), "%s", name);
+        lib->base = info->dlpi_addr;
+        return 1;
+    }
+    return 0;
+}
+
+/* Resolves the given .symtab names of the file; returns how many were found */
+static int resolve_symbols(const char *path, uintptr_t base, const char **names, void **out, int count)
+{
+    int found = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    Elf32_Ehdr eh;
+    Elf32_Shdr *sh = NULL;
+    Elf32_Sym *syms = NULL;
+    char *strs = NULL;
+    if (fread(&eh, sizeof(eh), 1, f) != 1 || memcmp(eh.e_ident, ELFMAG, SELFMAG) ||
+        eh.e_ident[EI_CLASS] != ELFCLASS32)
+        goto done;
+    sh = calloc(eh.e_shnum, sizeof(*sh));
+    if (!sh || fseek(f, eh.e_shoff, SEEK_SET) || fread(sh, sizeof(*sh), eh.e_shnum, f) != eh.e_shnum)
+        goto done;
+    for (int i = 0; i < eh.e_shnum; i++) {
+        if (sh[i].sh_type != SHT_SYMTAB || sh[i].sh_link >= eh.e_shnum)
+            continue;
+        Elf32_Shdr *st = &sh[sh[i].sh_link];
+        syms = malloc(sh[i].sh_size);
+        strs = malloc(st->sh_size);
+        if (!syms || !strs || fseek(f, sh[i].sh_offset, SEEK_SET) ||
+            fread(syms, 1, sh[i].sh_size, f) != sh[i].sh_size || fseek(f, st->sh_offset, SEEK_SET) ||
+            fread(strs, 1, st->sh_size, f) != st->sh_size)
+            goto done;
+        for (size_t n = 0; n < sh[i].sh_size / sizeof(*syms); n++) {
+            if (syms[n].st_name >= st->sh_size || !syms[n].st_value)
+                continue;
+            for (int k = 0; k < count; k++) {
+                if (!out[k] && !strcmp(strs + syms[n].st_name, names[k])) {
+                    out[k] = (void *)(base + syms[n].st_value);
+                    found++;
+                }
+            }
+        }
+        break;
+    }
+done:
+    free(syms);
+    free(strs);
+    free(sh);
+    fclose(f);
+    return found;
+}
+
+/* Returns 1 when es.spawnplayer can be replaced */
+static int respawn_init(void)
+{
+    static int state;               /* 0: not tried, 1: ready, -1: unavailable */
+    if (state)
+        return state > 0;
+    state = -1;
+    void *py = dlopen("libpython2.5.so.1.0", RTLD_NOW | RTLD_NOLOAD);
+    py_parse_tuple = (ParseTupleFn)dlsym(py ? py : RTLD_DEFAULT, "PyArg_ParseTuple");
+    py_object_str = (ObjectFn)dlsym(py ? py : RTLD_DEFAULT, "PyObject_Str");
+    py_as_string = (AsStringFn)dlsym(py ? py : RTLD_DEFAULT, "PyString_AsString");
+    py_decref = (DecRefFn)dlsym(py ? py : RTLD_DEFAULT, "Py_DecRef");
+    py_none = (int *)dlsym(py ? py : RTLD_DEFAULT, "_Py_NoneStruct");
+    struct server_lib lib = { "", 0 };
+    dl_iterate_phdr(find_server_lib, &lib);
+    static const char *names[] = { "_Z19UTIL_PlayerByUserIdi", "_ZN9CCSPlayer12RoundRespawnEv" };
+    void *addr[2] = { NULL, NULL };
+    if (!py_parse_tuple || !py_object_str || !py_as_string || !py_decref || !py_none || !lib.path[0] || resolve_symbols(lib.path, lib.base, names, addr, 2) != 2) {
+        shim_log("CCSPlayer::RoundRespawn not found: es.spawnplayer left unchanged");
+        return 0;
+    }
+    player_by_userid = (PlayerByUserIdFn)addr[0];
+    round_respawn = (RoundRespawnFn)addr[1];
+    state = 1;
+    shim_log("es.spawnplayer uses CCSPlayer::RoundRespawn");
+    return 1;
+}
+
+/* es.spawnplayer(userid): respawns the player (even if alive, as the original command did).
+ * The userid may be a number or a string, like for the other es.* functions. */
+static void *py_spawnplayer(void *self, void *args)
+{
+    void *arg;
+    (void)self;
+    if (!py_parse_tuple(args, "O:spawnplayer", &arg))
+        return NULL;
+    void *text = py_object_str(arg);
+    if (!text)
+        return NULL;
+    const char *str = py_as_string(text);
+    int userid = str ? atoi(str) : 0;
+    py_decref(text);
+    void *player = player_by_userid(userid);
+    if (player)
+        round_respawn(player);
+    ++*py_none;
+    return py_none;
+}
+
 EXPORT void *Py_InitModule4(const char *name, PyMethodDef *methods, const char *doc, void *self, int apiver)
 {
     if (!real_init_module4) {
@@ -148,6 +294,12 @@ EXPORT void *Py_InitModule4(const char *name, PyMethodDef *methods, const char *
     }
     int wrapped = 0;
     for (PyMethodDef *m = methods; m && m->ml_name; m++) {
+        if (!strcmp(m->ml_name, "spawnplayer") && in_es(m->ml_meth) && respawn_init()) {
+            /* through a trampoline too: the engine needs an aligned stack */
+            m->ml_meth = make_thunk(py_spawnplayer);
+            m->ml_flags = METH_VARARGS;
+            continue;
+        }
         if (in_es(m->ml_meth)) {
             m->ml_meth = make_thunk(m->ml_meth);
             wrapped++;
@@ -455,10 +607,43 @@ typedef int (*ClientCommandFn)(void *, void *, const CCommand *);
 static DispatchFn orig_dispatch;
 static ClientCommandFn orig_client_command;
 
+/*
+ * es__ep <address> handles one queued event: ES removes the first element of g_pEventQueue
+ * (CUtlVector<IGameEvent *>: elements at +0, count at +12), makes the given event the current one
+ * and frees it at the next es__ep. If the given event is not the first one, the first one is
+ * dropped from the queue while the given one stays queued, to be freed a second time. Moving the
+ * given event to the front keeps both in step.
+ */
+typedef struct {
+    void **elements;
+    int allocated;
+    int grow_size;
+    int count;
+} EventQueue;
+
+static void fix_event_queue(const CCommand *cmd)
+{
+    static EventQueue *queue;
+    if (cmd->argc < 2 || strcmp(cmd->argv[0], "es__ep"))
+        return;
+    if (!queue && !(queue = (EventQueue *)dlsym(es_handle, "g_pEventQueue")))
+        return;
+    void *event = (void *)strtoul(cmd->argv[1], NULL, 10);
+    for (int i = 1; i < queue->count; i++) {
+        if (queue->elements[i] == event) {
+            memmove(queue->elements + 1, queue->elements, i * sizeof(void *));
+            queue->elements[0] = event;
+            return;
+        }
+    }
+}
+
 static void hook_dispatch(void *self, const CCommand *cmd)
 {
     CCommand fixed;
-    orig_dispatch(self, retokenize(cmd, &fixed));
+    const CCommand *used = retokenize(cmd, &fixed);
+    fix_event_queue(used);
+    orig_dispatch(self, used);
 }
 
 static int hook_client_command(void *self, void *edict, const CCommand *cmd)

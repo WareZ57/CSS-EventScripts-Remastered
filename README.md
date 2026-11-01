@@ -32,6 +32,7 @@ with `./srcds_run`) on Ubuntu 22.04, and on a Debian 13 server:
 | UTF-8 text in commands and chat (`"ajoutés à vous"`) | intact |
 | Popups, keymenus, `playerlib`, `usermsg`, `es_give`, props, events, map changes, `plugin_unload` | working |
 | Endurance (bots, map changes, addons reloaded in a loop) | no crash |
+| `es.spawnplayer`, and nested events fired in one command batch (GunGame 5.1 deathmatch and settings changes) | fixed, see [TECHNICAL.md](docs/TECHNICAL.md#10-esspawnplayer-did-nothing) |
 
 ## Requirements
 

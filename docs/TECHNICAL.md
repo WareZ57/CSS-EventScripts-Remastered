@@ -27,11 +27,11 @@ call from the engine it:
    so that symbols it exports take precedence for libraries loaded afterwards;
 2. creates the lower-case folder links (bug 4);
 3. loads `mattie_eventscripts.so`, whose dependency `libpython2.5.so.1.0` is loaded with it;
-4. rewrites some of ES's relocations (bugs 5 and 6);
+4. rewrites some of ES's relocations (bugs 5, 6 and 11);
 5. forwards `CreateInterface` to ES. The engine then talks to ES directly.
 
 When ES initializes Python, its call to `Py_InitModule4` resolves to the shim (global scope first), which wraps the ES
-functions (bugs 2 and 3) before calling the real `Py_InitModule4` of libpython. When the engine unloads the shim, the
+functions (bugs 2 and 3) and replaces `es.spawnplayer` (bug 10) before calling the real `Py_InitModule4` of libpython. When the engine unloads the shim, the
 shim's destructor unloads ES (bug 7).
 
 The shim is built in the `manylinux2014_i686` image and needs only glibc 2.3.3. It is compiled with `-mstackrealign`
@@ -147,6 +147,31 @@ because some of its functions are called with a misaligned stack.
 `es_install` downloads addons from `addons.eventscripts.com` and runs them. The domain is dead and may change hands, so
 in `_libs/python/esamlib.py` every request now raises `IOError("ESAM (addons.eventscripts.com) is offline...")`.
 `corelib/es_install` itself stays loaded, because it also autoloads addons that were installed with it in the past.
+
+## 10. es.spawnplayer did nothing
+
+- **Symptom.** `es.spawnplayer(userid)` and `es_spawnplayer` returned without error, but dead players stayed dead:
+  GunGame 5.1 deathmatch and elimination never respawned anyone.
+- **Fix.** `server_srv.so` does not export its functions, but the file keeps its full symbol table (`.symtab`). When ES
+  registers its Python module, the shim reads `_Z19UTIL_PlayerByUserIdi` and `_ZN9CCSPlayer12RoundRespawnEv` from the
+  file (relocated to the loaded library, as SourceMod does for its `@symbol` gamedata entries) and replaces
+  `es.spawnplayer` with a call to the game's own `CCSPlayer::RoundRespawn`, through the stack-realigning trampoline of
+  [2](#2-crash-when-python-calls-into-the-engine-stack-alignment) (without it the server crashed in the engine). The
+  userid can be a number or a string. If the symbols are not found, `es.spawnplayer` is left unchanged and the console
+  says so. The `es_spawnplayer` console command is not changed.
+
+## 11. Crash after nested events in one command batch
+
+- **Symptom.** Executing a cfg that changed GunGame's weapon order and then other GunGame settings crashed the server
+  (`SIGSEGV`, jump to a garbage address from `es__ep`), every time.
+- **Cause.** For each game event, ES copies the event into `g_pEventQueue` and sends itself `es__ep <address>`; `es__ep`
+  frees the previous current event, removes the **first** queued event and makes the event named by its argument the
+  current one. Here a Python handler fired `gg_start` while a `server_cvar` event was handled and the cfg kept firing
+  `server_cvar` events: the `es__ep` commands no longer came in queue order, so ES removed one event from the queue and
+  freed another one that was still queued. The next `es__ep` took that freed event.
+- **Fix.** `ConCommand::Dispatch` is already wrapped (see [6](#6-utf-8-text-split-inside-characters)): before ES runs
+  `es__ep <address>`, the shim moves that event to the front of `g_pEventQueue`, so each `es__ep` removes exactly its own
+  event. When the order is already right, nothing changes.
 
 ## Not bugs
 
