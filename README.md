@@ -16,6 +16,9 @@ both the original release and the fixes are included, and the result is a drop-i
 > [!NOTE]
 > Warcraft Source (WCS) runs on this version: [**CSS WCS Remastered**](https://github.com/WareZ57/CSS-WCS-Remastered) is a
 > drop-in add-on for this repository.
+>
+> GunGame 5.1 runs on this version too: [**CSS GunGame Remastered**](https://github.com/WareZ57/CSS-GunGame-Remastered)
+> (no SPE needed).
 
 ## Status
 
