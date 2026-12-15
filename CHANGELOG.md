@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.1.0 (2026-12-15)
+
+EventScripts now also runs on the 64-bit server (`srcds_linux64`), built natively from Mattie's source, published in
+November 2026 under the MIT license. Details: [docs/X64.md](docs/X64.md).
+
+### Added
+
+- `addons/mattie_eventscripts_x64.so` and its `.vdf`: EventScripts 2.1.1.379 for x86-64, linked against the current
+  CS:S SDK (alliedmodders/hl2sdk `css`), needing at most glibc 2.17.
+- Python 2.7.18 for the 64-bit build in `addons/eventscripts/_engines/python/lib/` (SQLite 3.46 built in, no system
+  library needed beyond glibc).
+- `src/eventscripts/`: the EventScripts source with the 64-bit changes, `src/x64/`: the patches, the build scripts
+  (`build.sh`, `build_py27.sh`) and the Python additions (`psyco` stub, `path.py`, `gopherlib.py`).
+
+### Fixed (64-bit build, in the source)
+
+- The loader fixes of the 32-bit build are made in the source: map change without the `checkversion` hang, nested
+  `es.load` return value, event order with nested events, `es.spawnplayer`, UTF-8 words in console and player
+  commands, `//` in paths, upper-case folders, `while` alias, ESAM offline.
+- Bugs that only exist on x86-64: muParser stored 8-byte pointers in 4-byte slots, the static C++ library exported
+  its symbols and broke number parsing, ESConCommand kept the engine's dispatch for UTF-8 commands, bounded command
+  buffers.
+- `pyunittest`: its output stream has a `flush` method, needed by the Python 2.7 test runner.
+
 ## 1.0.0 — 2026-10-28
 
 First release: EventScripts 2.1.1.379 running on Counter-Strike: Source as of 2025 (`ServerVersion 11003710`).

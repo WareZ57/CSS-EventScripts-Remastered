@@ -1,0 +1,28 @@
+From c8522830fcd5af23a8a57f8c5488cf1b4d7cb0e6 Mon Sep 17 00:00:00 2001
+From: WareZ57 <7504466+WareZ57@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 10:24:59 +0100
+Subject: [PATCH 3/7] Linux: load libpython by its versioned soname
+
+---
+ src/mattie_eventscripts.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/mattie_eventscripts.cpp b/src/mattie_eventscripts.cpp
+index fdbcbb1..91345ae 100644
+--- a/src/mattie_eventscripts.cpp
++++ b/src/mattie_eventscripts.cpp
+@@ -7412,7 +7412,10 @@ void InitPython()
+         // let's preload libpython just in case such that its symbols are global for 
+         //   modules to access.
+ 	    void * handle = 0;
+-	    handle = dlopen("libpython2.5.so.1.0", RTLD_GLOBAL | RTLD_NOW);
++	    // The library the plugin was linked with (libpython2.5 in 2013, libpython2.7 for the 64-bit build).
++	    char szLibPython[64];
++	    snprintf(szLibPython, sizeof(szLibPython), "libpython%d.%d.so.1.0", PY_MAJOR_VERSION, PY_MINOR_VERSION);
++	    handle = dlopen(szLibPython, RTLD_GLOBAL | RTLD_NOW);
+ 	    DxMsg(1, __FUNCTION__, __LINE__, "Handle: %p\n%s\n", handle, dlerror());
+         sprintf(szLibDir, "sys.path.insert(1,r'%s/_libs/python')", addondir_cvar.GetString());
+ #endif
+-- 
+2.47.3
+

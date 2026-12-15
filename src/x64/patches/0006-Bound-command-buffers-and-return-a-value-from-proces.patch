@@ -1,0 +1,130 @@
+From cba16b2ee0eae285fe782cf8bc5550a47bb007ef Mon Sep 17 00:00:00 2001
+From: WareZ57 <7504466+WareZ57@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 11:18:16 +0100
+Subject: [PATCH 6/7] Bound command buffers and return a value from
+ process_response
+
+GCC 10 flagged a missing return in the rcon helper and sprintf calls that
+could write past their buffers (commands up to 8 KB copied into 2 KB,
+keymsg text left unterminated at 256 bytes).
+---
+ src/VirtualMachine/Script.cpp |  2 +-
+ src/es_keymsg.cpp             |  7 ++++---
+ src/es_rcon.h                 |  1 +
+ src/es_sqlite.cpp             |  2 +-
+ src/mattie_eventscripts.cpp   | 10 +++++-----
+ 5 files changed, 12 insertions(+), 10 deletions(-)
+
+diff --git a/src/VirtualMachine/Script.cpp b/src/VirtualMachine/Script.cpp
+index 176e0b6..c0db851 100644
+--- a/src/VirtualMachine/Script.cpp
++++ b/src/VirtualMachine/Script.cpp
+@@ -93,7 +93,7 @@ const char* CScript::CreateBlocks(CUtlBuffer * pBuffer, bool bEvent, const char
+             else
+             {
+                 char szCommand[MAX_LINE_LENGTH];
+-                sprintf(szCommand, "%s\n", pLine);
++                snprintf(szCommand, sizeof(szCommand), "%s\n", pLine);
+                 pNewBlock->AddLine(szCommand, m_iNumLines);
+             }
+         }
+diff --git a/src/es_keymsg.cpp b/src/es_keymsg.cpp
+index 7ec1ed1..043c6ad 100644
+--- a/src/es_keymsg.cpp
++++ b/src/es_keymsg.cpp
+@@ -67,14 +67,15 @@ ES_CON_COMMAND2(toptext,
+ 	const char *pMsg = (char*)&msg;
+     
+ 	const char *start = args.ArgS() + strlen(args.Arg(1)) + strlen(args.Arg(2)) + 1;
++	// Bounded and always terminated (a message of 256 bytes or more was left without its terminator).
+ 	if (*start == '"') {
+-		strncpy(msg, start+2, min(sizeof(msg), strlen(start+2)));
++		snprintf(msg, sizeof(msg), "%s", start+2);
+ 	} else {
+-		strncpy(msg, start+1, min(sizeof(msg), strlen(start)));
++		snprintf(msg, sizeof(msg), "%s", start+1);
+ 	}
+     int slen = strlen(msg);
+ 	bool found;
+-	char color[32];
++	char color[33];
+ 	int x = 0;
+ 	for (x = 0; x < 32 && x < slen && msg[x] != ' '; x++) {
+ 		color[x] = msg[x];
+diff --git a/src/es_rcon.h b/src/es_rcon.h
+index acaf748..b57244b 100644
+--- a/src/es_rcon.h
++++ b/src/es_rcon.h
+@@ -180,6 +180,7 @@ int process_response(int sock) {
+ 	  DxMsg(0, __FUNCTION__, __LINE__,"Unexpected command: %d\n",command);
+ 	  break;
+ 	};
++	return 0;
+ }
+ 
+ CON_COMMAND( rcon, "Issue an rcon command." )
+diff --git a/src/es_sqlite.cpp b/src/es_sqlite.cpp
+index d2d659f..6605846 100644
+--- a/src/es_sqlite.cpp
++++ b/src/es_sqlite.cpp
+@@ -287,7 +287,7 @@ ES_CON_COMMAND2(formatqv,
+     // Loop 1-9 doing a string replace in the format string for %1, %2, etc.
+     for (int i = 1;i<=(args.ArgC()-nTokenStart)-1;i++)
+     {
+-        char szParam[5];
++        char szParam[16];
+         sprintf(szParam, "%%%d", i);
+         ConVar *pVarN = GetVar(args.Arg(nTokenStart + i), false);
+         if (!pVarN) 
+diff --git a/src/mattie_eventscripts.cpp b/src/mattie_eventscripts.cpp
+index 7d3e541..8578c26 100644
+--- a/src/mattie_eventscripts.cpp
++++ b/src/mattie_eventscripts.cpp
+@@ -358,7 +358,7 @@ void ServerCommand(const char *szCommand)
+ {
+ #ifdef ORANGEBOX
+     char szCommandWait[MAX_COMMAND_STRING];
+-    sprintf(szCommandWait, "wait;%s\n", szCommand);
++    snprintf(szCommandWait, sizeof(szCommandWait), "wait;%s\n", szCommand);
+     engine->ServerCommand(szCommandWait);
+ #else
+     engine->ServerCommand(szCommand);
+@@ -1013,7 +1013,7 @@ public:
+                         if (blockname)
+                         {
+                             char szCommandLine[MAX_COMMAND_STRING];
+-                            sprintf(szCommandLine, "%s", pTemp);
++                            snprintf(szCommandLine, sizeof(szCommandLine), "%s", pTemp);
+                             g_nCmdUserid = userid;
+                             doblock(blockname, szCommandLine);
+                             bEatCommand = true;
+@@ -3413,7 +3413,7 @@ ES_CON_COMMAND3(formatv,
+     // Loop 1-9 doing a string replace in the format string for %1, %2, etc.
+     for (int i = 1;i<=(args.ArgC()-nTokenStart)-1;i++)
+     {
+-        char szParam[5];
++        char szParam[16];
+         sprintf(szParam, "%%%d", i);
+         ConVar *pVarN = GetVar(args.Arg(nTokenStart + i), false);
+         if (!pVarN) 
+@@ -3458,7 +3458,7 @@ ES_CON_COMMAND3(format,
+     // Loop 1-9 doing a string replace in the format string for %1, %2, etc.
+     for (int i = 1;i<=(args.ArgC()-nTokenStart)-1;i++)
+     {
+-        char szParam[5];
++        char szParam[16];
+         sprintf(szParam, "%%%d", i);
+         const char *pReplaceWith = args.Arg(nTokenStart + i);
+         if (pReplaceWith) {
+@@ -5786,7 +5786,7 @@ void DumpTableInformation(SendTable * pTable, edict_t *p, int TableOffset, const
+ void DumpClassInformation(ServerClass * sc, edict_t *p, const char *szPrefix)
+ {
+     char szFullPath[1028];
+-    sprintf(szFullPath, "%s: %s", szPrefix, sc->GetName());
++    snprintf(szFullPath, sizeof(szFullPath), "%s: %s", szPrefix, sc->GetName());
+     DumpTableInformation(sc->m_pTable, p, 0, szFullPath);
+ }
+ 
+-- 
+2.47.3
+

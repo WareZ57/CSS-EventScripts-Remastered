@@ -1,0 +1,104 @@
+From 8d9b341bdb4194fa286df69893c54720ba26de81 Mon Sep 17 00:00:00 2001
+From: WareZ57 <7504466+WareZ57@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 10:13:06 +0100
+Subject: [PATCH 1/7] Linux x86_64: build against the current CS:S SDK
+
+- IServerPluginCallbacks003: OnEdictAllocated/OnEdictFreed
+- CBaseHandle from its int form through UnsafeFromIndex
+- Py_ssize_t size for PyString_AsStringAndSize
+- local RecursiveCopyKeyValues (removed from KeyValues)
+---
+ src/es_keygroups.cpp        | 25 ++++++++++++++++++++++++-
+ src/es_plugin_helpers.cpp   |  2 +-
+ src/es_plugin_internal.h    |  2 ++
+ src/mattie_eventscripts.cpp |  2 +-
+ 4 files changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/src/es_keygroups.cpp b/src/es_keygroups.cpp
+index df2a981..1ede198 100644
+--- a/src/es_keygroups.cpp
++++ b/src/es_keygroups.cpp
+@@ -1205,6 +1205,29 @@ PY_COMMAND_VARARGS(keyploadfromfile,
+ // TODO: Re-implement RecursiveCopyKeyValues so that we don't need a custom KeyValues.cpp.
+ //       For Alien Swarm, we don't have their KeyValues.cpp so are out of luck
+ #ifndef ALIENSWARM
++// KeyValues::RecursiveCopyKeyValues is no longer in the SDK: same behaviour, from public calls.
++// Copies the name and value of pSrc into pDst, then copies of its subkeys and of its following peers.
++static void ES_RecursiveCopyKeyValues(KeyValues *pDst, KeyValues *pSrc)
++{
++    pDst->Clear();
++    pDst->SetName(pSrc->GetName());
++    switch (pSrc->GetDataType())
++    {
++    case KeyValues::TYPE_STRING: pDst->SetString(NULL, pSrc->GetString()); break;
++    case KeyValues::TYPE_WSTRING: pDst->SetWString(NULL, pSrc->GetWString()); break;
++    case KeyValues::TYPE_INT: pDst->SetInt(NULL, pSrc->GetInt()); break;
++    case KeyValues::TYPE_FLOAT: pDst->SetFloat(NULL, pSrc->GetFloat()); break;
++    case KeyValues::TYPE_PTR: pDst->SetPtr(NULL, pSrc->GetPtr()); break;
++    case KeyValues::TYPE_COLOR: pDst->SetColor(NULL, pSrc->GetColor()); break;
++    case KeyValues::TYPE_UINT64: pDst->SetUint64(NULL, pSrc->GetUint64()); break;
++    default: break;
++    }
++    for (KeyValues *pSub = pSrc->GetFirstSubKey(); pSub; pSub = pSub->GetNextKey())
++        pDst->AddSubKey(pSub->MakeCopy());
++    if (pSrc->GetNextKey())
++        pDst->SetNextKey(pSrc->GetNextKey()->MakeCopy(true));
++}
++
+ PY_COMMAND_VARARGS(keyprecursivekeycopy,
+                    "Recursively copies a key into another key")
+ {
+@@ -1216,7 +1239,7 @@ PY_COMMAND_VARARGS(keyprecursivekeycopy,
+     }
+     if (pKey && pKeySource)
+     {
+-        pKey->RecursiveCopyKeyValues(*pKeySource);
++        ES_RecursiveCopyKeyValues(pKey, pKeySource);
+     }
+     Py_INCREF(g_pPyNone);
+     return g_pPyNone;
+diff --git a/src/es_plugin_helpers.cpp b/src/es_plugin_helpers.cpp
+index 6a7c485..61abbdb 100644
+--- a/src/es_plugin_helpers.cpp
++++ b/src/es_plugin_helpers.cpp
+@@ -97,7 +97,7 @@ extern IServerTools *tools;
+ 
+     unsigned int CEventScriptsPlugin::LookupIndexByHandle(int nHandleInIntForm)
+     {
+-		CBaseHandle htest(nHandleInIntForm);
++		CBaseHandle htest = CBaseHandle::UnsafeFromIndex(nHandleInIntForm);
+ 		unsigned int nIndex = htest.GetEntryIndex();
+ 		edict_t *pEntity = PEntityOfEntIndex(nIndex);
+         if (pEntity && !pEntity->IsFree())
+diff --git a/src/es_plugin_internal.h b/src/es_plugin_internal.h
+index 4bfa467..10e4304 100644
+--- a/src/es_plugin_internal.h
++++ b/src/es_plugin_internal.h
+@@ -77,9 +77,11 @@ public:
+ 	virtual void			SetCommandClient( int index );
+ 	virtual void			ClientSettingsChanged( edict_t *pEdict );
+ 	virtual PLUGIN_RESULT	ClientConnect( bool *bAllowConnect, edict_t *pEntity, const char *pszName, const char *pszAddress, char *reject, int maxrejectlen );
++#if defined(ALIENSWARM) || defined(PLATFORM_64BITS)
+ #ifdef ALIENSWARM
+     	// Client is fully connected ( has received initial baseline of entities )
+     virtual void			ClientFullyConnect( edict_t *pEntity ){};
++#endif
+ 	// added with version 3 of the interface.
+     virtual void			OnEdictAllocated( edict_t *edict ){
+         DxMsg(8, __FILE__,__LINE__,"edict created %s\n", edict->GetClassName());}
+diff --git a/src/mattie_eventscripts.cpp b/src/mattie_eventscripts.cpp
+index d2f4368..894d936 100644
+--- a/src/mattie_eventscripts.cpp
++++ b/src/mattie_eventscripts.cpp
+@@ -7158,7 +7158,7 @@ espy_dbgmsg(PyObject *self, PyObject *args)
+         PyObject *pPyString = PyObject_Str(pObj);
+         if (pPyString)
+         {
+-            int nSize = 0;
++            Py_ssize_t nSize = 0;
+             // get the C form and then send that onto Valve
+             PyString_AsStringAndSize(pPyString, &szString, &nSize);
+             if(szString)
+-- 
+2.47.3
+

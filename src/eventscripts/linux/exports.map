@@ -1,0 +1,6 @@
+/* The engine only needs CreateInterface. Everything else stays local, in particular the static libstdc++ (two
+   copies of its locale facets in one process break number parsing) and the bundled sqlite. */
+{
+  global: CreateInterface;
+  local: *;
+};

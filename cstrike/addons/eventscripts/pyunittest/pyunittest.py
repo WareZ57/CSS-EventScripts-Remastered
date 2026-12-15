@@ -23,6 +23,9 @@ class PyTestOutput():
       self.writeln(data)
     def writeln(self, data=''):
       es.dbgmsg(self.level, '[Tests]: %s' % data)
+    def flush(self):
+      # The Python 2.7 test runner flushes its stream after each test.
+      pass
 
 def load():
     runner = unittest.TextTestRunner()

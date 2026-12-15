@@ -1,0 +1,31 @@
+From c7476de52830c77376143db01be66d40887923f6 Mon Sep 17 00:00:00 2001
+From: WareZ57 <7504466+WareZ57@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 12:43:43 +0100
+Subject: [PATCH 7/7] linux/Makefile: sort the source lists so the link order
+ does not depend on the checkout
+
+---
+ linux/Makefile | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/linux/Makefile b/linux/Makefile
+index 5a27fcb..448d657 100644
+--- a/linux/Makefile
++++ b/linux/Makefile
+@@ -20,9 +20,11 @@ CXXFLAGS = $(COMMON) -std=gnu++14 -fno-threadsafe-statics -Wno-non-virtual-dtor
+ LIBS = $(SDK)/lib/public/linux64/tier2.a $(SDK)/lib/public/linux64/tier1.a $(SDK)/lib/public/linux64/mathlib.a \
+        -L$(SDK)/lib/public/linux64 -l:libtier0_srv.so -l:libvstdlib_srv.so -L$(PY)/lib -lpython2.7 -lpthread -ldl -lm -lrt
+ 
+-ES_CPP  = $(wildcard $(SRC)/*.cpp) $(wildcard $(SRC)/VirtualMachine/*.cpp) $(wildcard $(SRC)/vsplib/*.cpp) $(wildcard $(SRC)/muParser/*.cpp)
++# $(sort): make 3.81 returns wildcard matches in directory order, which would change the link order (and the output
++# bytes) from one checkout to another.
++ES_CPP  = $(sort $(wildcard $(SRC)/*.cpp) $(wildcard $(SRC)/VirtualMachine/*.cpp) $(wildcard $(SRC)/vsplib/*.cpp) $(wildcard $(SRC)/muParser/*.cpp))
+ ES_CPP := $(filter-out $(SRC)/muParser/muParserDLL.cpp,$(ES_CPP))
+-SQLITE_C = $(filter-out $(SRC)/sqlite/shell.c $(SRC)/sqlite/tclsqlite.c $(SRC)/sqlite/os_os2.c $(SRC)/sqlite/os_win.c,$(wildcard $(SRC)/sqlite/*.c))
++SQLITE_C = $(filter-out $(SRC)/sqlite/shell.c $(SRC)/sqlite/tclsqlite.c $(SRC)/sqlite/os_os2.c $(SRC)/sqlite/os_win.c,$(sort $(wildcard $(SRC)/sqlite/*.c)))
+ TRE_C   = $(addprefix $(SRC)/third_party/tre/lib/,tre-ast.c tre-compile.c tre-match-backtrack.c tre-match-parallel.c tre-match-approx.c tre-mem.c tre-parse.c tre-stack.c regcomp.c regexec.c regerror.c)
+ 
+ OBJ = $(patsubst $(SRC)/%.cpp,$(OUT)/obj/%.o,$(ES_CPP)) $(patsubst $(SRC)/%.c,$(OUT)/obj/%.o,$(SQLITE_C) $(TRE_C))
+-- 
+2.47.3
+

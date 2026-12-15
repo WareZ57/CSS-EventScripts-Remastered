@@ -1,0 +1,49 @@
+From 7773daf6e737785ebb6ddf7d02d2ca2bbfbe10b8 Mon Sep 17 00:00:00 2001
+From: WareZ57 <7504466+WareZ57@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 10:41:09 +0100
+Subject: [PATCH 5/7] linux/Makefile: take the compat header and export map
+ from linux/
+
+---
+ linux/Makefile | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/linux/Makefile b/linux/Makefile
+index 8e93ac2..5a27fcb 100644
+--- a/linux/Makefile
++++ b/linux/Makefile
+@@ -3,19 +3,20 @@ SRC     ?= /work/eventscripts-src/src
+ SDK     ?= /work/hl2sdk-css
+ PY      ?= /work/py27/out/py27
+ OUT     ?= /work/build/out
++LINUX   ?= $(SRC)/../linux
+ CC      = gcc
+ CXX     = g++
+ 
+ DEFS = -DBUILDNUM=379 -DREVISION=remastered_x64 -DPYTHON_SUPPORT -DORANGEBOX -D_LINUX -DLINUX -DPOSIX -DGNUC -DCOMPILER_GCC -DPLATFORM_64BITS -DX64BITS \
+        -DHAVE_STDINT_H -Dstricmp=strcasecmp -D_stricmp=strcasecmp -D_strnicmp=strncasecmp -Dstrnicmp=strncasecmp \
+        -D_snprintf=snprintf -D_vsnprintf=vsnprintf -D_alloca=alloca -DNO_MALLOC_OVERRIDE -DGAME_DLL
+-INCS = -I/work/port -I$(SRC) -I$(SRC)/sqlite -I$(SRC)/VirtualMachine -I$(SRC)/muParser -I$(SRC)/vsplib -I$(SRC)/third_party/tre/config -I$(SRC)/third_party/tre/lib \
++INCS = -I$(LINUX) -I$(SRC) -I$(SRC)/sqlite -I$(SRC)/VirtualMachine -I$(SRC)/muParser -I$(SRC)/vsplib -I$(SRC)/third_party/tre/config -I$(SRC)/third_party/tre/lib \
+        -I$(SDK)/public -I$(SDK)/public/engine -I$(SDK)/public/mathlib -I$(SDK)/public/vstdlib -I$(SDK)/public/tier0 \
+        -I$(SDK)/public/tier1 -I$(SDK)/public/game/server -I$(SDK)/game/shared -I$(SDK)/game/server -I$(SDK)/common \
+        -I$(PY)/include/python2.7
+ COMMON  = -m64 -fPIC -O2 -g -pipe -fvisibility=hidden -fno-strict-aliasing -msse2 -Wno-unused -Wno-write-strings -Wformat -Wint-to-pointer-cast
+ CFLAGS  = $(COMMON)
+-CXXFLAGS = $(COMMON) -std=gnu++14 -fno-threadsafe-statics -Wno-non-virtual-dtor -Wno-overloaded-virtual -fpermissive -include /work/port/es_x64_compat.h
++CXXFLAGS = $(COMMON) -std=gnu++14 -fno-threadsafe-statics -Wno-non-virtual-dtor -Wno-overloaded-virtual -fpermissive -include $(LINUX)/es_x64_compat.h
+ LIBS = $(SDK)/lib/public/linux64/tier2.a $(SDK)/lib/public/linux64/tier1.a $(SDK)/lib/public/linux64/mathlib.a \
+        -L$(SDK)/lib/public/linux64 -l:libtier0_srv.so -l:libvstdlib_srv.so -L$(PY)/lib -lpython2.7 -lpthread -ldl -lm -lrt
+ 
+@@ -41,7 +42,7 @@ $(OUT)/obj/third_party/%.o: $(SRC)/third_party/%.c
+ 	$(CC) $(CFLAGS) -DHAVE_CONFIG_H -I$(SRC)/third_party/tre/config -I$(SRC)/third_party/tre/lib -c $< -o $@
+ 
+ $(OUT)/mattie_eventscripts.so: $(OBJ)
+-	$(CXX) -m64 -shared -o $@ $^ $(LIBS) -Wl,-rpath,'$$ORIGIN/eventscripts/_engines/python/lib' -Wl,--no-undefined -Wl,--version-script=/work/build/exports.map -static-libgcc -static-libstdc++
++	$(CXX) -m64 -shared -o $@ $^ $(LIBS) -Wl,-rpath,'$$ORIGIN/eventscripts/_engines/python/lib' -Wl,--no-undefined -Wl,--version-script=$(LINUX)/exports.map -static-libgcc -static-libstdc++
+ 
+ clean:
+ 	rm -rf $(OUT)
+-- 
+2.47.3
+

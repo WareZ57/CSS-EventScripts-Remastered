@@ -1,0 +1,1027 @@
+From 7c5fb9f9e57b72aabc4b1b6249c04318127ceef7 Mon Sep 17 00:00:00 2001
+From: WareZ57 <7504466+WareZ57@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 10:17:40 +0100
+Subject: [PATCH 2/7] Linux x86_64: keep pointers 64-bit
+
+- Python API: pointers parsed and returned as Py_ssize_t ("n") instead of int (keygroups, keymsg)
+- addresses carried by console commands (es__ep, es__ip, _mexecl, es_x_foreach*) written with %llu
+  and read with strtoull; VMInstruction::nIP is a uintptr_t
+- entity property offsets added to a char* instead of an unsigned int
+- printf-style format checking on DxMsg/ErrMsg/ErrVar; fixes a crash in es_keymenu with an invalid
+  userid (%s given an int) and in the debug output of RETURNVAL3 (%s given a ConVar*)
+- characterset: use the SDK type, index it with unsigned bytes
+---
+ src/VirtualMachine/Block.cpp            |  2 +-
+ src/VirtualMachine/BlockArgs.cpp        |  8 ++-
+ src/VirtualMachine/BlockArgs.h          |  2 +
+ src/VirtualMachine/ExecutionManager.cpp | 14 ++--
+ src/VirtualMachine/ExecutionManager.h   |  2 +-
+ src/es_cmddef.h                         |  6 +-
+ src/es_debug.h                          | 14 ++--
+ src/es_defines.h                        |  8 +++
+ src/es_keygroups.cpp                    | 92 ++++++++++++-------------
+ src/es_keymsg.cpp                       |  4 +-
+ src/es_playerutil.cpp                   |  2 +-
+ src/es_plugin_helpers.cpp               | 12 ++--
+ src/es_plugin_internal.h                |  6 +-
+ src/es_shellcmds.cpp                    | 20 +++---
+ src/es_stringtable.cpp                  |  6 +-
+ src/es_vecstring.cpp                    |  2 +-
+ src/mattie_eventscripts.cpp             | 48 ++++++-------
+ 17 files changed, 134 insertions(+), 114 deletions(-)
+
+diff --git a/src/VirtualMachine/Block.cpp b/src/VirtualMachine/Block.cpp
+index 3920cd6..7cf5cc3 100644
+--- a/src/VirtualMachine/Block.cpp
++++ b/src/VirtualMachine/Block.cpp
+@@ -4,7 +4,7 @@
+ //#define NULL 0
+ 
+ 
+-extern inline void DxMsg(int nLevel, const char* szFunction, int nLine, const tchar *pszFormat, ...);
++#include "../es_debug.h"
+ 
+ CBlock::CBlock(const char * szName, CScript *pFromScript, bool bEvent)
+ {
+diff --git a/src/VirtualMachine/BlockArgs.cpp b/src/VirtualMachine/BlockArgs.cpp
+index 509dfd1..fd969bf 100644
+--- a/src/VirtualMachine/BlockArgs.cpp
++++ b/src/VirtualMachine/BlockArgs.cpp
+@@ -4,7 +4,7 @@
+ #endif
+ 
+ // used for debug output
+-extern inline void DxMsg(int nLevel, const char* szFunction, int nLine, const tchar *pszFormat, ...);
++#include "../es_debug.h"
+ 
+ void BlockArgs::CharacterSetBuild( characterset_t *pSetBuffer, const char *pszSetString )
+ {
+@@ -18,13 +18,15 @@ void BlockArgs::CharacterSetBuild( characterset_t *pSetBuffer, const char *pszSe
+ 
+ 	while ( pszSetString[i] )
+ 	{
+-		pSetBuffer->set[ pszSetString[i] ] = 1;
++		pSetBuffer->set[ (unsigned char)pszSetString[i] ] = 1;
+ 		i++;
+ 	}
+ 
+ }
+ 
+-#define IN_CHARACTERSET( SetBuffer, character )		((character < 256) ? (SetBuffer).set[(character)] : 0)
++// Indexed with an unsigned byte: a signed char above 0x7F (UTF-8) read before the table.
++#undef IN_CHARACTERSET
++#define IN_CHARACTERSET( SetBuffer, character )		((SetBuffer).set[(unsigned char)(character)])
+ 
+ // wordbreak parsing set
+ static characterset_t	g_BreakSet, g_BreakSetIncludingColons;
+diff --git a/src/VirtualMachine/BlockArgs.h b/src/VirtualMachine/BlockArgs.h
+index 5ec1709..1917488 100644
+--- a/src/VirtualMachine/BlockArgs.h
++++ b/src/VirtualMachine/BlockArgs.h
+@@ -5,6 +5,8 @@
+ #define MAX_ARGS 80
+ #ifndef ORANGEBOX
+ #include "characterset.h"
++#elif defined(PLATFORM_64BITS)
++#include "tier1/characterset.h"
+ #else
+ typedef struct characterset_s
+ {
+diff --git a/src/VirtualMachine/ExecutionManager.cpp b/src/VirtualMachine/ExecutionManager.cpp
+index 525a8e5..1cfde2c 100644
+--- a/src/VirtualMachine/ExecutionManager.cpp
++++ b/src/VirtualMachine/ExecutionManager.cpp
+@@ -1,7 +1,7 @@
+ #include "ExecutionManager.h"
+ #include "Script.h"
+ 
+-extern inline void DxMsg(int nLevel, const char* szFunction, int nLine, const tchar *pszFormat, ...);
++#include "../es_debug.h"
+ 
+ CExecutionManager::CExecutionManager(CScriptManager *pScriptMgr, CBlockStateManager *pBlockMgr)
+ {
+@@ -22,9 +22,9 @@ bool CExecutionManager::ExecBlock(const char *pBlockName, VMInstruction *pOut, c
+         DxMsg(4, __FUNCTION__, __LINE__, "ExecBlock found block: %s;\n", pBlockName);
+         CCodeLine *pCode = pBlock->GetCode();
+         pOut->szCommand = (char *)pCode->GetString();
+-        pOut->nIP = (unsigned int)pCode->GetNextLine();
++        pOut->nIP = (uintptr_t)pCode->GetNextLine();
+         pOut->szLineNum = (char *)pCode->GetLineNumberString();
+-        DxMsg(6, __FUNCTION__, __LINE__, "ExecBlock discovered:\n   NextIP: 0x%x\n      Cmd: %s", pOut->nIP, pOut->szCommand);
++        DxMsg(6, __FUNCTION__, __LINE__, "ExecBlock discovered:\n   NextIP: 0x%llx\n      Cmd: %s", (unsigned long long)pOut->nIP, pOut->szCommand);
+         if (szCommandLine)
+         {
+             m_pBlockMgr->StartArgBlock(szCommandLine);
+@@ -43,9 +43,9 @@ bool CExecutionManager::ExecEvent(unsigned int nBlockHandle, VMInstruction *pOut
+         DxMsg(4, __FUNCTION__, __LINE__, "ExecEvent found block: %d;\n", nBlockHandle);
+         CCodeLine *pCode = pBlock->GetCode();
+         pOut->szCommand = (char *)pCode->GetString();
+-        pOut->nIP = (unsigned int)pCode->GetNextLine();
++        pOut->nIP = (uintptr_t)pCode->GetNextLine();
+         pOut->szLineNum = (char *)pCode->GetLineNumberString();
+-        DxMsg(6, __FUNCTION__, __LINE__, "ExecEvent discovered:\n   NextIP: 0x%x\n      Cmd: %s", pOut->nIP, pOut->szCommand);
++        DxMsg(6, __FUNCTION__, __LINE__, "ExecEvent discovered:\n   NextIP: 0x%llx\n      Cmd: %s", (unsigned long long)pOut->nIP, pOut->szCommand);
+         return true;
+     }
+     return false;
+@@ -58,9 +58,9 @@ bool CExecutionManager::ExecNextInstruction(void *pInstruction, VMInstruction *p
+     {
+         CCodeLine *pCode = (CCodeLine *) pInstruction;
+         pOutNext->szCommand = (char *)pCode->GetString();
+-        pOutNext->nIP = (unsigned int)pCode->GetNextLine();
++        pOutNext->nIP = (uintptr_t)pCode->GetNextLine();
+         pOutNext->szLineNum = (char *)pCode->GetLineNumberString();
+-        DxMsg(6, __FUNCTION__, __LINE__, "ExecNextInstruction discovered:\n   NextIP: 0x%x\n", pOutNext->nIP);
++        DxMsg(6, __FUNCTION__, __LINE__, "ExecNextInstruction discovered:\n   NextIP: 0x%llx\n", (unsigned long long)pOutNext->nIP);
+         if (pOutNext->nIP == 0)
+         {
+             return false;
+diff --git a/src/VirtualMachine/ExecutionManager.h b/src/VirtualMachine/ExecutionManager.h
+index b2bc882..4a71ffd 100644
+--- a/src/VirtualMachine/ExecutionManager.h
++++ b/src/VirtualMachine/ExecutionManager.h
+@@ -17,7 +17,7 @@
+ 
+ struct VMInstruction {
+     char * szCommand;
+-    int nIP;
++    uintptr_t nIP;      // address of the next CCodeLine (0 at the end of the block)
+     char * szLineNum;
+ };
+ 
+diff --git a/src/es_cmddef.h b/src/es_cmddef.h
+index 2933709..76d139c 100644
+--- a/src/es_cmddef.h
++++ b/src/es_cmddef.h
+@@ -234,7 +234,7 @@ static void es_##name(const CCommand &args) { \
+ #else
+ #define RETURNVAL3_BUILD(returnval1, type1, returnval2, type2, returnval3,type3) \
+    g_pPyReturn = Py_BuildValue(type1 type2 type3, returnval1, returnval2, returnval3); \
+-   DxMsg(6, __FUNCTION__, __LINE__, "RETURNVAL3 BUILD for '%s' g_pPyReturn: %d", type1 type2 type3, g_pPyReturn);
++   DxMsg(6, __FUNCTION__, __LINE__, "RETURNVAL3 BUILD for '%s' g_pPyReturn: %p", type1 type2 type3, (void *)g_pPyReturn);
+ #endif
+ 
+ #define RETURNVAL3(varname1, returnval1, type1, varname2, returnval2, type2, varname3, returnval3,type3) \
+@@ -248,7 +248,7 @@ static void es_##name(const CCommand &args) { \
+         } \
+         else \
+         { \
+-            DxMsg(1, __FUNCTION__, __LINE__,"%s = %s\n", cvar, cvar->GetString()); \
++            DxMsg(1, __FUNCTION__, __LINE__,"%s = %s\n", cvar->GetName(), cvar->GetString()); \
+         } \
+         cvar = SetConVar( varname2, returnval2); \
+         if (!cvar){ \
+@@ -257,7 +257,7 @@ static void es_##name(const CCommand &args) { \
+         } \
+         else \
+         { \
+-            DxMsg(1, __FUNCTION__, __LINE__,"%s = %s\n", cvar, cvar->GetString()); \
++            DxMsg(1, __FUNCTION__, __LINE__,"%s = %s\n", cvar->GetName(), cvar->GetString()); \
+         } \
+         cvar = SetConVar( varname3, returnval3); \
+         if (!cvar){ \
+diff --git a/src/es_debug.h b/src/es_debug.h
+index 83a748e..978e94b 100644
+--- a/src/es_debug.h
++++ b/src/es_debug.h
+@@ -2,11 +2,17 @@
+ #define ES_DEBUG_H
+ 
+ typedef char tchar;
+-void ErrMsg(int nLevel,  const tchar *pszFormat, ...);
+-void DxMsg(int nLevel, const char* szFunction, int nLine, const tchar *pszFormat, ...);
++// printf-style checking of the formats (a pointer or a 64-bit value printed with %d, a ConVar* with %s...)
++#ifdef __GNUC__
++#define ES_PRINTF(fmt, first) __attribute__((format(printf, fmt, first)))
++#else
++#define ES_PRINTF(fmt, first)
++#endif
++void ErrMsg(int nLevel,  const tchar *pszFormat, ...) ES_PRINTF(2, 3);
++void DxMsg(int nLevel, const char* szFunction, int nLine, const tchar *pszFormat, ...) ES_PRINTF(4, 5);
+ void DebugMessageOut(const char *pszMsg);
+-void DxMsgExternal(int nLevel, const tchar *pszFormat, ...);
+-void ErrVar(const tchar *pszFormat, ...);
++void DxMsgExternal(int nLevel, const tchar *pszFormat, ...) ES_PRINTF(2, 3);
++void ErrVar(const tchar *pszFormat, ...) ES_PRINTF(1, 2);
+ 
+ #define MSGLOC __FUNCTION__, __LINE__
+ #endif // ES_DEBUG_H
+diff --git a/src/es_defines.h b/src/es_defines.h
+index cee5d6d..7ab61db 100644
+--- a/src/es_defines.h
++++ b/src/es_defines.h
+@@ -13,6 +13,14 @@
+ #define MAX_FORMATTED 1024
+ #endif
+ 
++// Addresses that EventScripts writes into console commands (es__ep, es__ip, _mexecl, es_x_foreach*) and reads back.
++// They must keep all their bits on 64-bit builds: written with ES_PTR_FMT, read with ES_ARG_TO_PTR.
++#include <stdint.h>
++#include <stdlib.h>
++#define ES_PTR_FMT "%llu"
++#define ES_PTR_TO_ARG(p) ((unsigned long long)(uintptr_t)(p))
++#define ES_ARG_TO_PTR(type, s) ((type)(uintptr_t)strtoull((s), NULL, 10))
++
+ #endif
+ 
+ 
+diff --git a/src/es_keygroups.cpp b/src/es_keygroups.cpp
+index 1ede198..c3b365d 100644
+--- a/src/es_keygroups.cpp
++++ b/src/es_keygroups.cpp
+@@ -90,17 +90,17 @@ ES_CON_COMMAND2(_foreachval,
+                "EXPERIMENTAL. Loops through a keygroup and performs a single command on each key, providing a single variable with the key name.\n",
+                6,
+                "<ptr> <var> in <groupname> <keyname> <command>")
+-    pForEachVal = (KeyValues *)atoi(args.Arg(1));
++    pForEachVal = ES_ARG_TO_PTR(KeyValues *, args.Arg(1));
+     pForEachVal = pForEachVal->GetNextValue();
+     const char *pArgs = strstr(args.ArgS(), " ")+1;
+ 
+     if (pForEachVal && !FStrEq("", pForEachVal->GetName()))
+     {
+         char szCommand[MAX_COMMAND_STRING];
+-        sprintf(szCommand, "es_xsetinfo %s \"%s\";%s\n;%s %d %s\n", 
++        sprintf(szCommand, "es_xsetinfo %s \"%s\";%s\n;%s " ES_PTR_FMT " %s\n", 
+             args.Arg(2), pForEachVal->GetName(), 
+             args.Arg(6),
+-            args.Arg(0), (unsigned int)pForEachVal, pArgs
++            args.Arg(0), ES_PTR_TO_ARG(pForEachVal), pArgs
+             );
+         ImmediateExecuteCommand(szCommand);
+     }
+@@ -112,17 +112,17 @@ ES_CON_COMMAND2(_foreachkey,
+                "EXPERIMENTAL. Loops through a keygroup and performs a single command on each key, providing a single variable with the key name.\n",
+                6,
+                "<ptr> <var> in <groupname> <command>")
+-    pForEachKey = (KeyValues *)atoi(args.Arg(1));
++    pForEachKey = ES_ARG_TO_PTR(KeyValues *, args.Arg(1));
+     pForEachKey = pForEachKey->GetNextTrueSubKey();
+     const char *pArgs = strstr(args.ArgS(), " ")+1;
+ 
+     if (pForEachKey && !FStrEq("", pForEachKey->GetName()))
+     {
+         char szCommand[MAX_COMMAND_STRING];
+-        sprintf(szCommand, "es_xsetinfo %s \"%s\";%s\n;%s %d %s\n", 
++        sprintf(szCommand, "es_xsetinfo %s \"%s\";%s\n;%s " ES_PTR_FMT " %s\n", 
+             args.Arg(2), pForEachKey->GetName(), 
+             args.Arg(5),
+-            args.Arg(0), (unsigned int)pForEachKey, pArgs
++            args.Arg(0), ES_PTR_TO_ARG(pForEachKey), pArgs
+             );
+         ImmediateExecuteCommand(szCommand);
+     }
+@@ -700,10 +700,10 @@ ES_CON_COMMAND2(foreachval,
+         if (pForEachVal && !FStrEq("", pForEachVal->GetName()))
+         {
+             char szCommand[MAX_COMMAND_STRING];
+-            sprintf(szCommand, "es_xsetinfo %s \"%s\";%s\n;%s %d %s\n", 
++            sprintf(szCommand, "es_xsetinfo %s \"%s\";%s\n;%s " ES_PTR_FMT " %s\n", 
+                 args.Arg(1), pForEachVal->GetName(), 
+                 args.Arg(5),
+-                "es_x_foreachval", (unsigned int)pForEachVal, args.ArgS()
++                "es_x_foreachval", ES_PTR_TO_ARG(pForEachVal), args.ArgS()
+                 );
+             ImmediateExecuteCommand(szCommand);
+         }
+@@ -751,10 +751,10 @@ ES_CON_COMMAND2(foreachkey,
+     if (pForEachKey && !FStrEq("", pForEachKey->GetName()))
+     {
+         char szCommand[MAX_COMMAND_STRING];
+-        sprintf(szCommand, "es_xsetinfo %s \"%s\";%s\n;%s %d %s\n", 
++        sprintf(szCommand, "es_xsetinfo %s \"%s\";%s\n;%s " ES_PTR_FMT " %s\n", 
+             args.Arg(1), pForEachKey->GetName(), 
+             args.Arg(4),
+-            "es_x_foreachkey", (unsigned int)pForEachKey, args.ArgS()
++            "es_x_foreachkey", ES_PTR_TO_ARG(pForEachKey), args.ArgS()
+             );
+         ImmediateExecuteCommand(szCommand);
+     }
+@@ -772,21 +772,21 @@ PY_COMMAND_VARARGS(keygroupgetpointer,
+     {
+         return NULL;
+     }
+-    return Py_BuildValue("i", (int)GetKeyGroup(szString,false));
++    return Py_BuildValue("n", (Py_ssize_t)GetKeyGroup(szString,false));
+ }
+ 
+ 
+ PY_COMMAND_VARARGS(keypcreate,
+                    "Returns the C++ pointer to a new keyvalues object.")
+ {
+-    return Py_BuildValue("i", (int)new KeyValues(NULL));
++    return Py_BuildValue("n", (Py_ssize_t)new KeyValues(NULL));
+ }
+ 
+ PY_COMMAND_VARARGS(keypdelete,
+                    "Deletes a key by pointer (not recommended)")
+ {
+     KeyValues *pKey = NULL;
+-    if(!PyArg_ParseTuple(args, "i", &pKey))
++    if(!PyArg_ParseTuple(args, "n", &pKey))
+     {
+         return NULL;
+     }
+@@ -799,7 +799,7 @@ PY_COMMAND_VARARGS(keypgetname,
+                    "Gets a key name by pointer")
+ {
+     KeyValues *pKey = NULL;
+-    if(!PyArg_ParseTuple(args, "i", &pKey))
++    if(!PyArg_ParseTuple(args, "n", &pKey))
+     {
+         return NULL;
+     }
+@@ -811,7 +811,7 @@ PY_COMMAND_VARARGS(keypsetname,
+ {
+     KeyValues *pKey = NULL;
+     char *szString;
+-    if(!PyArg_ParseTuple(args, "is", &pKey, &szString))
++    if(!PyArg_ParseTuple(args, "ns", &pKey, &szString))
+     {
+         return NULL;
+     }
+@@ -825,16 +825,16 @@ PY_COMMAND_VARARGS(keypcreatesubkey,
+                    "Creates a subkey as an integer.")
+ {
+     KeyValues *pKey = NULL;
+-    if(!PyArg_ParseTuple(args, "i", &pKey))
++    if(!PyArg_ParseTuple(args, "n", &pKey))
+     {
+         return NULL;
+     }
+     if (pKey)
+     {
+-        int nReturn = (int)pKey->CreateNewKey();
++        Py_ssize_t nReturn = (Py_ssize_t)pKey->CreateNewKey();
+         if (nReturn != 0)
+         {
+-            return Py_BuildValue("i", nReturn);
++            return Py_BuildValue("n", nReturn);
+         }
+         else
+         {
+@@ -855,16 +855,16 @@ PY_COMMAND_VARARGS(keypfindsubkey,
+     KeyValues *pKey = NULL;
+     bool bCreate = false;
+     char *szString;
+-    if(!PyArg_ParseTuple(args, "isb", &pKey, &szString, &bCreate))
++    if(!PyArg_ParseTuple(args, "nsb", &pKey, &szString, &bCreate))
+     {
+         return NULL;
+     }
+     if (pKey)
+     {
+-        int nReturn = (int)pKey->FindKey(szString, bCreate);
++        Py_ssize_t nReturn = (Py_ssize_t)pKey->FindKey(szString, bCreate);
+         if (nReturn != 0)
+         {
+-            return Py_BuildValue("i", nReturn);
++            return Py_BuildValue("n", nReturn);
+         }
+         else
+         {
+@@ -884,7 +884,7 @@ PY_COMMAND_VARARGS(keypdetachsubkey,
+ {
+     KeyValues *pKey = NULL;
+     KeyValues *pKeyToRemove = NULL;
+-    if(!PyArg_ParseTuple(args, "ii", &pKey, &pKeyToRemove))
++    if(!PyArg_ParseTuple(args, "nn", &pKey, &pKeyToRemove))
+     {
+         return NULL;
+     }
+@@ -900,13 +900,13 @@ PY_COMMAND_VARARGS(keypgetfirstsubkey,
+                    "Retrieves the first subkey underneath this pointer")
+ {
+     KeyValues *pKey = NULL;
+-    if(!PyArg_ParseTuple(args, "i", &pKey))
++    if(!PyArg_ParseTuple(args, "n", &pKey))
+     {
+         return NULL;
+     }
+     if (pKey)
+     {
+-        return Py_BuildValue("i", (int)pKey->GetFirstSubKey());
++        return Py_BuildValue("n", (Py_ssize_t)pKey->GetFirstSubKey());
+     }
+     else
+     {
+@@ -919,17 +919,17 @@ PY_COMMAND_VARARGS(keypgetnextkey,
+                    "Retrieves the next key (peer) to this pointer.")
+ {
+     KeyValues *pKey = NULL;
+-    if(!PyArg_ParseTuple(args, "i", &pKey))
++    if(!PyArg_ParseTuple(args, "n", &pKey))
+     {
+         return NULL;
+     }
+     if (pKey)
+     {
+ #ifdef ORANGEBOX
+-        return Py_BuildValue("i", (int)pKey->GetNextKey());
++        return Py_BuildValue("n", (Py_ssize_t)pKey->GetNextKey());
+ #else
+ 		// TODO, Remember: Why did I use a GetNextKey2?
+-        return Py_BuildValue("i", (int)pKey->GetNextKey2());
++        return Py_BuildValue("n", (Py_ssize_t)pKey->GetNextKey2());
+ #endif
+     }
+     else
+@@ -944,13 +944,13 @@ PY_COMMAND_VARARGS(keypgetfirsttruesubkey,
+                    "Retrieves the first true subkey for this pointer.")
+ {
+     KeyValues *pKey = NULL;
+-    if(!PyArg_ParseTuple(args, "i", &pKey))
++    if(!PyArg_ParseTuple(args, "n", &pKey))
+     {
+         return NULL;
+     }
+     if (pKey)
+     {
+-        return Py_BuildValue("i", (int)pKey->GetFirstTrueSubKey());
++        return Py_BuildValue("n", (Py_ssize_t)pKey->GetFirstTrueSubKey());
+     }
+     else
+     {
+@@ -963,13 +963,13 @@ PY_COMMAND_VARARGS(keypgetnexttruesubkey,
+                    "Retrieves the next true subkey to this pointer (ignores 'values')")
+ {
+     KeyValues *pKey = NULL;
+-    if(!PyArg_ParseTuple(args, "i", &pKey))
++    if(!PyArg_ParseTuple(args, "n", &pKey))
+     {
+         return NULL;
+     }
+     if (pKey)
+     {
+-        return Py_BuildValue("i", (int)pKey->GetNextTrueSubKey());
++        return Py_BuildValue("n", (Py_ssize_t)pKey->GetNextTrueSubKey());
+     }
+     else
+     {
+@@ -982,13 +982,13 @@ PY_COMMAND_VARARGS(keypgetnextvaluekey,
+                    "Retrieves the next value in this pointer.")
+ {
+     KeyValues *pKey = NULL;
+-    if(!PyArg_ParseTuple(args, "i", &pKey))
++    if(!PyArg_ParseTuple(args, "n", &pKey))
+     {
+         return NULL;
+     }
+     if (pKey)
+     {
+-        return Py_BuildValue("i", (int)pKey->GetNextValue());
++        return Py_BuildValue("n", (Py_ssize_t)pKey->GetNextValue());
+     }
+     else
+     {
+@@ -1001,13 +1001,13 @@ PY_COMMAND_VARARGS(keypgetfirstvaluekey,
+                    "Retrieves the first value in this pointer.")
+ {
+     KeyValues *pKey = NULL;
+-    if(!PyArg_ParseTuple(args, "i", &pKey))
++    if(!PyArg_ParseTuple(args, "n", &pKey))
+     {
+         return NULL;
+     }
+     if (pKey)
+     {
+-        return Py_BuildValue("i", (int)pKey->GetFirstValue());
++        return Py_BuildValue("n", (Py_ssize_t)pKey->GetFirstValue());
+     }
+     else
+     {
+@@ -1021,7 +1021,7 @@ PY_COMMAND_VARARGS(keypgetint,
+ {
+     KeyValues *pKey = NULL;
+     char * szString = NULL;
+-    if(!PyArg_ParseTuple(args, "is", &pKey, &szString))
++    if(!PyArg_ParseTuple(args, "ns", &pKey, &szString))
+     {
+         return NULL;
+     }
+@@ -1040,7 +1040,7 @@ PY_COMMAND_VARARGS(keypgetfloat,
+ {
+     KeyValues *pKey = NULL;
+     char * szString = NULL;
+-    if(!PyArg_ParseTuple(args, "is", &pKey, &szString))
++    if(!PyArg_ParseTuple(args, "ns", &pKey, &szString))
+     {
+         return NULL;
+     }
+@@ -1069,7 +1069,7 @@ PY_COMMAND_VARARGS(keypgetdatatype,
+                    "Returns the data type id of the value in the key.")
+ {
+     KeyValues *pKey = NULL;
+-    if(!PyArg_ParseTuple(args, "i", &pKey))
++    if(!PyArg_ParseTuple(args, "n", &pKey))
+     {
+         return NULL;
+     }
+@@ -1088,7 +1088,7 @@ PY_COMMAND_VARARGS(keypgetstring,
+ {
+     KeyValues *pKey = NULL;
+     char * szString = NULL;
+-    if(!PyArg_ParseTuple(args, "is", &pKey, &szString))
++    if(!PyArg_ParseTuple(args, "ns", &pKey, &szString))
+     {
+         return NULL;
+     }
+@@ -1108,7 +1108,7 @@ PY_COMMAND_VARARGS(keypsetstring,
+     KeyValues *pKey = NULL;
+     char * szString = NULL;
+     char * szSetString = NULL;
+-    if(!PyArg_ParseTuple(args, "iss", &pKey, &szString, &szSetString))
++    if(!PyArg_ParseTuple(args, "nss", &pKey, &szString, &szSetString))
+     {
+         return NULL;
+     }
+@@ -1123,7 +1123,7 @@ PY_COMMAND_VARARGS(keypsetint,
+     KeyValues *pKey = NULL;
+     char * szString = NULL;
+     int nSetInt = 0;
+-    if(!PyArg_ParseTuple(args, "isi", &pKey, &szString, &nSetInt))
++    if(!PyArg_ParseTuple(args, "nsi", &pKey, &szString, &nSetInt))
+     {
+         return NULL;
+     }
+@@ -1138,7 +1138,7 @@ PY_COMMAND_VARARGS(keypsetfloat,
+     KeyValues *pKey = NULL;
+     char * szString = NULL;
+     double fSetFloat = 0.0;
+-    if(!PyArg_ParseTuple(args, "isd", &pKey, &szString, &fSetFloat))
++    if(!PyArg_ParseTuple(args, "nsd", &pKey, &szString, &fSetFloat))
+     {
+         return NULL;
+     }
+@@ -1153,7 +1153,7 @@ PY_COMMAND_VARARGS(keypisempty,
+                    "Check if the keyvalue pointer is empty.")
+ {
+     KeyValues *pKey = NULL;
+-    if(!PyArg_ParseTuple(args, "i", &pKey))
++    if(!PyArg_ParseTuple(args, "n", &pKey))
+     {
+         return NULL;
+     }
+@@ -1173,7 +1173,7 @@ PY_COMMAND_VARARGS(keypsavetofile,
+ {
+     KeyValues *pKey = NULL;
+     char * szString = NULL;
+-    if(!PyArg_ParseTuple(args, "is", &pKey, &szString))
++    if(!PyArg_ParseTuple(args, "ns", &pKey, &szString))
+     {
+         return NULL;
+     }
+@@ -1190,7 +1190,7 @@ PY_COMMAND_VARARGS(keyploadfromfile,
+ {
+     KeyValues *pKey = NULL;
+     char * szString = NULL;
+-    if(!PyArg_ParseTuple(args, "is", &pKey, &szString))
++    if(!PyArg_ParseTuple(args, "ns", &pKey, &szString))
+     {
+         return NULL;
+     }
+@@ -1233,7 +1233,7 @@ PY_COMMAND_VARARGS(keyprecursivekeycopy,
+ {
+     KeyValues *pKey = NULL;
+     KeyValues *pKeySource = NULL;
+-    if(!PyArg_ParseTuple(args, "ii", &pKey, &pKeySource))
++    if(!PyArg_ParseTuple(args, "nn", &pKey, &pKeySource))
+     {
+         return NULL;
+     }
+diff --git a/src/es_keymsg.cpp b/src/es_keymsg.cpp
+index d82d387..7ec1ed1 100644
+--- a/src/es_keymsg.cpp
++++ b/src/es_keymsg.cpp
+@@ -109,7 +109,7 @@ void SendKeyMessage(int nUserid, DIALOG_TYPE nType, KeyValues *pKey)
+ 	edict_t* p_target = LookupEdictByUserid(nUserid);
+ 	if (!p_target)
+ 	{
+-		ErrMsg(0,"Error: \"%s\" is an invalid userid.\n", nUserid);
++		ErrMsg(0,"Error: \"%d\" is an invalid userid.\n", nUserid);
+ 		return;
+ 	}
+     if (!pKey)
+@@ -323,7 +323,7 @@ PY_COMMAND_VARARGS(sendkeypmsg,
+     KeyValues *pKey = NULL;
+     int nUserid = 0;
+     int nType = 0;
+-    if(!PyArg_ParseTuple(args, "iii", &nUserid, &nType, &pKey))
++    if(!PyArg_ParseTuple(args, "iin", &nUserid, &nType, &pKey))
+     {
+         return NULL;
+     }
+diff --git a/src/es_playerutil.cpp b/src/es_playerutil.cpp
+index 883c86a..d739561 100644
+--- a/src/es_playerutil.cpp
++++ b/src/es_playerutil.cpp
+@@ -25,7 +25,7 @@ edict_t* LookupEdictByUserid(const int userid)
+             }
+             if(userid == engine->GetPlayerUserId(pEntity))
+             {
+-                DxMsg(6, __FUNCTION__, __LINE__, "LookupEdictByUserid: Found userid %d at 0x%08x and entity index %d.\n", userid, pEntity, i);
++                DxMsg(6, __FUNCTION__, __LINE__, "LookupEdictByUserid: Found userid %d at %p and entity index %d.\n", userid, (void *)pEntity, i);
+                 return pEntity;
+             }
+         }
+diff --git a/src/es_plugin_helpers.cpp b/src/es_plugin_helpers.cpp
+index 61abbdb..a507cc2 100644
+--- a/src/es_plugin_helpers.cpp
++++ b/src/es_plugin_helpers.cpp
+@@ -124,7 +124,7 @@ extern IServerTools *tools;
+ 
+     unsigned int CEventScriptsPlugin::LookupHandleForEntity(edict_t * pEntity)
+     {
+-		DxMsg(3, __FUNCTION__, __LINE__, "LookupHandleForEntity(%d) called.\n", pEntity);
++		DxMsg(3, __FUNCTION__, __LINE__, "LookupHandleForEntity(%p) called.\n", (void *)pEntity);
+         if (pEntity && !pEntity->IsFree())
+         {
+             IServerNetworkable *pNet = pEntity->GetNetworkable();
+@@ -133,21 +133,21 @@ extern IServerTools *tools;
+ 				DxMsg(1, __FUNCTION__, __LINE__,"Couldn't GetNetworkable\n");
+ 				return 0;
+ 			}
+-            DxMsg(4, __FUNCTION__, __LINE__, "LookupHandleForEntity(%d) getting IHandleEntity.\n", pEntity);
++            DxMsg(4, __FUNCTION__, __LINE__, "LookupHandleForEntity(%p) getting IHandleEntity.\n", (void *)pEntity);
+ 			IHandleEntity *pIE = pNet->GetEntityHandle();
+             if (!pIE)
+             {
+                     DxMsg(1, __FUNCTION__, __LINE__,"Couldn't GetEntityHandle\n");
+                     return 0;
+             }
+-            DxMsg(4, __FUNCTION__, __LINE__, "LookupHandleForEntity(%d) getting CBaseHandle.\n", pEntity);
++            DxMsg(4, __FUNCTION__, __LINE__, "LookupHandleForEntity(%p) getting CBaseHandle.\n", (void *)pEntity);
+             const CBaseHandle newb = pIE->GetRefEHandle();
+             if (!newb.IsValid())
+             {
+                     DxMsg(1, __FUNCTION__, __LINE__,"Couldn't get RefEHandle2\n");
+                     return 0;
+             }
+-			DxMsg(3, __FUNCTION__, __LINE__, "LookupHandleForEntity(%d) returning %d.\n", pEntity, newb.ToInt());
++			DxMsg(3, __FUNCTION__, __LINE__, "LookupHandleForEntity(%p) returning %d.\n", (void *)pEntity, newb.ToInt());
+             return newb.ToInt();
+         }
+         return 0;
+@@ -296,7 +296,7 @@ extern IServerTools *tools;
+                 {
+                     if (bOnlyAlive && IsDead(engine->GetPlayerUserId(pEntity)))
+                     {
+-                        DxMsg(1, __FUNCTION__, __LINE__,"Player is dead, not counting him: %d\n", playerinfo->GetName());
++                        DxMsg(1, __FUNCTION__, __LINE__,"Player is dead, not counting him: %s\n", playerinfo->GetName());
+                         continue;
+                     }
+                     if (team < 0)
+@@ -684,7 +684,7 @@ bool CEventScriptsPlugin::GetOffset(const char *szFullPath, int *nOffset, SendPr
+                 return engine->GetPlayerUserId(pEntity);
+             }
+         }
+-        DxMsg(1, __FUNCTION__, __LINE__,"STEAMID not found. %d\n", target_string);
++        DxMsg(1, __FUNCTION__, __LINE__,"STEAMID not found. %s\n", target_string);
+         return 0;
+     }
+ 
+diff --git a/src/es_plugin_internal.h b/src/es_plugin_internal.h
+index 10e4304..95f8e3e 100644
+--- a/src/es_plugin_internal.h
++++ b/src/es_plugin_internal.h
+@@ -174,7 +174,7 @@ bool GetOffset(const char *szFullPath, int *nOffset, SendPropType *pType);
+         if (pUnknown)
+         {
+ 			Type *ppropval;
+-            ppropval = (Type *)((unsigned int)pUnknown + nOffset);
++            ppropval = (Type *)((char *)pUnknown + nOffset);
+             *value = *ppropval;
+             return true;
+         }
+@@ -192,7 +192,7 @@ bool GetOffset(const char *szFullPath, int *nOffset, SendPropType *pType);
+         if (pUnknown)
+         {
+ 			Type ppropval;
+-            ppropval = (Type)((unsigned int)pUnknown + nOffset);
++            ppropval = (Type)((char *)pUnknown + nOffset);
+             *value = ppropval ? ppropval : NULL;
+             return true;
+         }
+@@ -210,7 +210,7 @@ bool GetOffset(const char *szFullPath, int *nOffset, SendPropType *pType);
+         if (pUnknown)
+         {
+ 			Type *pval;
+-            pval = (Type *)((unsigned int)pUnknown + nOffset);
++            pval = (Type *)((char *)pUnknown + nOffset);
+             *pval = value;
+ 			// update that the entity has changed values
+             pEntity->m_fStateFlags |= FL_EDICT_CHANGED;
+diff --git a/src/es_shellcmds.cpp b/src/es_shellcmds.cpp
+index 56f2549..2f2d103 100644
+--- a/src/es_shellcmds.cpp
++++ b/src/es_shellcmds.cpp
+@@ -21,10 +21,10 @@ bool doblock_esshell(const char *pTrim, char*szCommandLine = NULL)
+         VMInstruction Next;
+         if (g_ShellVM.ExecBlock(pTrim, &Next, szCommandLine))
+         {
+-            DxMsg(5, __FUNCTION__, __LINE__, "doblock preparing:\n   NextIP: 0x%x\n      Cmd: %s", Next.nIP, Next.szCommand);
++            DxMsg(5, __FUNCTION__, __LINE__, "doblock preparing:\n   NextIP: 0x%llx\n      Cmd: %s", (unsigned long long)Next.nIP, Next.szCommand);
+             if (g_bManagedServerCmdExecution)
+             {
+-                unsigned int nInstruction = Next.nIP;
++                uintptr_t nInstruction = Next.nIP;
+                 Msg("[D08SYNC] block enter name=%s\n", pTrim);
+                 ExecuteCommandNow(Next.szCommand);
+                 while (nInstruction != 0)
+@@ -43,7 +43,7 @@ bool doblock_esshell(const char *pTrim, char*szCommandLine = NULL)
+             if (Next.nIP != 0)
+             {
+                 char szCommand[MAX_COMMAND_STRING];
+-                sprintf(szCommand, "%s;es__ip %d\n", Next.szCommand,Next.nIP);
++                sprintf(szCommand, "%s;es__ip " ES_PTR_FMT "\n", Next.szCommand, ES_PTR_TO_ARG(Next.nIP));
+                 ImmediateExecuteCommand(szCommand);
+             }
+             else
+@@ -512,23 +512,23 @@ static bool IsFloat(const char* s){
+ // Purpose for INT cvars
+ static void SetVar_I(ConVar* cvar, int value) {
+         cvar->SetValue(value);
+-        DxMsg(1, __FUNCTION__, __LINE__,"%s = \"%ld\"\n",cvar->GetName(), cvar->GetInt());
++        DxMsg(1, __FUNCTION__, __LINE__,"%s = \"%d\"\n",cvar->GetName(), cvar->GetInt());
+     }
+ static void AddVar_I(ConVar* cvar, int value)  {
+         int n = value + cvar->GetInt();
+         cvar->SetValue(n);
+-        DxMsg(1, __FUNCTION__, __LINE__,"%s = \"%ld\"\n",cvar->GetName(), cvar->GetInt());
++        DxMsg(1, __FUNCTION__, __LINE__,"%s = \"%d\"\n",cvar->GetName(), cvar->GetInt());
+     }
+ static void RemoveVar_I(ConVar* cvar, int value){
+     int var = cvar->GetInt();
+     var -= value;
+     cvar->SetValue(var);
+-    DxMsg(1, __FUNCTION__, __LINE__,"%s = \"%ld\"\n",cvar->GetName(), cvar->GetInt());
++    DxMsg(1, __FUNCTION__, __LINE__,"%s = \"%d\"\n",cvar->GetName(), cvar->GetInt());
+ }
+ static void MultiplyVar_I(ConVar* cvar, int value){
+     int n = value * cvar->GetInt();
+     cvar->SetValue(n);
+-    DxMsg(1, __FUNCTION__, __LINE__,"%s = \"%ld\"\n",cvar->GetName(), cvar->GetInt());
++    DxMsg(1, __FUNCTION__, __LINE__,"%s = \"%d\"\n",cvar->GetName(), cvar->GetInt());
+ }
+ static void DivideVar_I(ConVar* cvar, int value){
+     float var = cvar->GetFloat(); // Setted to float because a divide make float many times
+@@ -539,12 +539,12 @@ static void DivideVar_I(ConVar* cvar, int value){
+ static void PowerVar_I(ConVar* cvar, int value){
+     int n = pow((float)cvar->GetInt(), value) ;
+     cvar->SetValue(n);
+-    DxMsg(1, __FUNCTION__, __LINE__,"%s = \"%ld\"\n",cvar->GetName(), cvar->GetInt());
++    DxMsg(1, __FUNCTION__, __LINE__,"%s = \"%d\"\n",cvar->GetName(), cvar->GetInt());
+ }
+ static void RootVar_I(ConVar* cvar, int value){
+     int n = pow(cvar->GetInt(), (1.0f/value));
+     cvar->SetValue(n);
+-    DxMsg(1, __FUNCTION__, __LINE__,"%s = \"%ld\"\n",cvar->GetName(), cvar->GetInt());
++    DxMsg(1, __FUNCTION__, __LINE__,"%s = \"%d\"\n",cvar->GetName(), cvar->GetInt());
+ }
+ static void AbsVar_I(ConVar* cvar){
+     int f = (int)cvar->GetInt();
+@@ -1046,7 +1046,7 @@ CON_COMMAND( es_xtoken, "Set a variable to a particular token in the string.\n S
+         {
+             if (atoi(ARGV(3))-1 >= foo.Count() || atoi(ARGV(3))-1 < 0)
+             {
+-                DxMsg(0, __FUNCTION__, __LINE__,"The specified token number %d doesn't exist\n", ARGV(3));
++                DxMsg(0, __FUNCTION__, __LINE__,"The specified token number %s doesn't exist\n", ARGV(3));
+                 ErrVar("Specified token doesn't exist.");
+ 				foo.PurgeAndDeleteElements();
+                 return; 
+diff --git a/src/es_stringtable.cpp b/src/es_stringtable.cpp
+index 9269cee..cae5811 100644
+--- a/src/es_stringtable.cpp
++++ b/src/es_stringtable.cpp
+@@ -15,8 +15,10 @@ void DumpStringTableItem(const char *table, const char *path) {
+     int nIndex = pDownloadablesTable->FindStringIndex(path);
+ 	if (nIndex != INVALID_STRING_INDEX) {
+         DxMsg(0, __FUNCTION__, __LINE__, "Data:\n%s\n", pDownloadablesTable->GetString(nIndex));
+-        int size = 40;
+-        DxMsg(0, __FUNCTION__, __LINE__, "Data:\n%s\n", pDownloadablesTable->GetStringUserData(nIndex, &size));
++        int size = 0;
++        const char *pUserData = (const char *)pDownloadablesTable->GetStringUserData(nIndex, &size);
++        // user data is binary and not terminated: print at most its length
++        DxMsg(0, __FUNCTION__, __LINE__, "Data:\n%.*s\n", pUserData ? size : 0, pUserData ? pUserData : "");
+ //		bool save = engine->LockNetworkStringTables(false);
+ //		pDownloadablesTable->AddString(path, strlen(path)+1);
+ //		engine->LockNetworkStringTables(save);
+diff --git a/src/es_vecstring.cpp b/src/es_vecstring.cpp
+index 9f9764d..af24155 100644
+--- a/src/es_vecstring.cpp
++++ b/src/es_vecstring.cpp
+@@ -122,7 +122,7 @@ ES_CON_COMMAND2(splitvectorstring,
+     const char *vstring = args.Arg(nFirstArg+4);
+     Vector *v = AllocVectorFromString(vstring);
+     v->CopyToArray(d);
+-    DxMsg(2, __FUNCTION__, __LINE__, "splitvectorstring: %s, %d %d %d\n", vstring, d[0], d[1], d[2]);
++    DxMsg(2, __FUNCTION__, __LINE__, "splitvectorstring: %s, %f %f %f\n", vstring, d[0], d[1], d[2]);
+     RETURNVAL3(args.Arg(1), d[0], "f", args.Arg(2), d[1], "f", args.Arg(3), d[2], "f");
+     if (v) delete v;
+ }
+diff --git a/src/mattie_eventscripts.cpp b/src/mattie_eventscripts.cpp
+index 894d936..fdbcbb1 100644
+--- a/src/mattie_eventscripts.cpp
++++ b/src/mattie_eventscripts.cpp
+@@ -567,7 +567,7 @@ public:
+ #else
+      AddFlags(m_pGameDLLCommand->m_nFlags & !FCVAR_CHEAT);
+ #endif
+-     DxMsg(2, __FUNCTION__, __LINE__, "Wrapping command: %s, %d, this: %d\n",m_pName, m_pGameDLLCommand, this); 
++     DxMsg(2, __FUNCTION__, __LINE__, "Wrapping command: %s, %p, this: %p\n",m_pName, (void *)m_pGameDLLCommand, (void *)this); 
+       // Call base class' init function
+       ConCommand::Init();
+    }
+@@ -1952,7 +1952,7 @@ void CEventScriptsPlugin::FireGameEvent( IGameEvent *event )
+             // Send out pop event so we know to grab it back out.
+             DxMsg(4, __FUNCTION__, __LINE__,"Sending es__ep command.\n");
+             char szSrvCommand[MAX_COMMAND_STRING];
+-            sprintf(szSrvCommand, "es__ep %d\n", (int)pTempEvent);
++            sprintf(szSrvCommand, "es__ep " ES_PTR_FMT "\n", ES_PTR_TO_ARG(pTempEvent));
+             ServerCommand(szSrvCommand);
+ 
+             if (bRootCfgExists)
+@@ -2196,12 +2196,12 @@ int ParseCommand(const CCommand &args, char * szDestination, int nToken, int nMa
+ CON_COMMAND(es__ip, "Internal command\n")
+ {
+     g_LatestInstruction.nIP = 0;
+-    if (g_ShellVM.ExecNextInstruction((void *)atoi(ARGS()), &g_LatestInstruction))
++    if (g_ShellVM.ExecNextInstruction(ES_ARG_TO_PTR(void *, ARGS()), &g_LatestInstruction))
+     {
+         if (g_LatestInstruction.nIP != 0)
+         {
+             char szCommand[MAX_COMMAND_STRING];
+-            sprintf(szCommand, "%s;es__ip %d\n", g_LatestInstruction.szCommand,g_LatestInstruction.nIP);
++            sprintf(szCommand, "%s;es__ip " ES_PTR_FMT "\n", g_LatestInstruction.szCommand, ES_PTR_TO_ARG(g_LatestInstruction.nIP));
+             ImmediateExecuteCommand(szCommand);
+         }
+ 		else
+@@ -2270,27 +2270,27 @@ CON_COMMAND(es__de, "Internal commandn ")
+ {
+     const char * szBlockT = ARGS();
+     unsigned long nBlock = strtoul(szBlockT, NULL, 16);
+-    DxMsg(4, __FUNCTION__, __LINE__,"es__de %x;\n", nBlock);
++    DxMsg(4, __FUNCTION__, __LINE__,"es__de %lx;\n", nBlock);
+     VMInstruction Next;
+     if (g_ShellVM.ExecEvent(nBlock, &Next))
+     {
+-        DxMsg(5, __FUNCTION__, __LINE__, "doevent preparing:\n   NextIP: 0x%x\n      Cmd: %s", Next.nIP, Next.szCommand);
++        DxMsg(5, __FUNCTION__, __LINE__, "doevent preparing:\n   NextIP: 0x%llx\n      Cmd: %s", (unsigned long long)Next.nIP, Next.szCommand);
+         if (Next.nIP != 0)
+         {
+             char szCommand[MAX_COMMAND_STRING];
+-              sprintf(szCommand, "%s;es__ip %d\n", Next.szCommand,Next.nIP);
++              sprintf(szCommand, "%s;es__ip " ES_PTR_FMT "\n", Next.szCommand, ES_PTR_TO_ARG(Next.nIP));
+             ImmediateExecuteCommand(szCommand);
+         }
+         else
+         {
+-            DxMsg(2, __FUNCTION__, __LINE__,"Null instruction pointer provided for block: %u.\n", nBlock);
++            DxMsg(2, __FUNCTION__, __LINE__,"Null instruction pointer provided for block: %lu.\n", nBlock);
+ 			ImmediateExecuteCommand(Next.szCommand);
+         }
+         
+     }
+     else
+     {
+-        DxMsg(2, __FUNCTION__, __LINE__,"Block was refused: %u.\n", nBlock);
++        DxMsg(2, __FUNCTION__, __LINE__,"Block was refused: %lu.\n", nBlock);
+     }
+     return;
+ }
+@@ -2328,7 +2328,7 @@ CON_COMMAND( es__ep, "Internal command used by EventScripts. Do not use unless y
+     IGameEvent *pEvent = NULL;
+     if (nArgc > 1)
+     {
+-        pEvent = (IGameEvent *)atoi(ARGV(1));
++        pEvent = ES_ARG_TO_PTR(IGameEvent *, ARGV(1));
+     }
+     DxMsg(5, __FUNCTION__, __LINE__, "Internal pop event received.\n");
+     if (pEventScriptsKey)
+@@ -3623,7 +3623,7 @@ ES_CON_COMMAND2(getclientvar,
+     if (nIndex > 0)
+     {
+         const char *pValue = engine->GetClientConVarValue(nIndex, args.Arg(nFirstArg+3));
+-        DxMsg(1, __FUNCTION__, __LINE__,"pValue: %d, pEdict: %d, nIndex: %d, UserID: %d\n", pValue, pEdict, nIndex, atoi(args.Arg(nFirstArg+2)));
++        DxMsg(1, __FUNCTION__, __LINE__,"pValue: %s, pEdict: %p, nIndex: %d, UserID: %d\n", pValue, (void *)pEdict, nIndex, atoi(args.Arg(nFirstArg+2)));
+         if (pValue)
+         {
+             RETURNVAL(args.Arg(1), pValue, "s");
+@@ -3970,7 +3970,7 @@ ES_CON_COMMAND2(physics,
+             IPhysicsObject *pObject = GetActivePhysicsObjectByIndex(atoi(args.Arg(3)));
+             if (pObject)
+             {
+-                DxMsg(3, __FUNCTION__, __LINE__, "pObject: %d\n", pObject);
++                DxMsg(3, __FUNCTION__, __LINE__, "pObject: %p\n", (void *)pObject);
+                 Vector v;
+                 QAngle q;
+                 pObject->GetPosition(&v, &q);
+@@ -3986,7 +3986,7 @@ ES_CON_COMMAND2(physics,
+             IPhysicsObject *pObject = GetActivePhysicsObjectByIndex(atoi(args.Arg(3)));
+             if (pObject)
+             {
+-                DxMsg(3, __FUNCTION__, __LINE__, "pObject: %d\n", pObject);
++                DxMsg(3, __FUNCTION__, __LINE__, "pObject: %p\n", (void *)pObject);
+                 Vector v;
+                 Vector va;
+                 pObject->GetVelocity(&v, &va);
+@@ -4002,7 +4002,7 @@ ES_CON_COMMAND2(physics,
+             IPhysicsObject *pObject = GetActivePhysicsObjectByIndex(atoi(args.Arg(3)));
+             if (pObject)
+             {
+-                DxMsg(3, __FUNCTION__, __LINE__, "pObject: %d\n", pObject);
++                DxMsg(3, __FUNCTION__, __LINE__, "pObject: %p\n", (void *)pObject);
+                 Vector *newv = AllocVectorFromString(args.Arg(4));
+                 pObject->ApplyForceCenter(*newv);
+                 free(newv);
+@@ -4553,13 +4553,13 @@ ES_CON_COMMAND2(getentityindex,
+ 
+ CON_COMMAND( _mexecl, "Internal EventScripts Command for memory exec'ing.\n" )
+ {
+-    KeyValues * pTemp = (KeyValues*)atoi(ARGS());
++    KeyValues * pTemp = ES_ARG_TO_PTR(KeyValues *, ARGS());
+     pTemp = pTemp->GetNextValue();
+     // we put "eof" at the end of the keygroup to signify it's done
+     if (pTemp && !FStrEq(pTemp->GetName(), "eof"))
+     {
+         char szCommandz[MAX_COMMAND_STRING];
+-        sprintf (szCommandz, "%s;_mexecl %d\n", pTemp->GetString(),pTemp);
++        sprintf (szCommandz, "%s;_mexecl " ES_PTR_FMT "\n", pTemp->GetString(), ES_PTR_TO_ARG(pTemp));
+         ImmediateExecuteCommand(szCommandz);
+     }    
+ }
+@@ -4617,7 +4617,7 @@ ES_CON_COMMAND2(old_mexec,
+     {
+             
+         char szCommandz[MAX_COMMAND_STRING];
+-        sprintf (szCommandz, "%s;_mexecl %d\n", pTemp->GetString(), pTemp);
++        sprintf (szCommandz, "%s;_mexecl " ES_PTR_FMT "\n", pTemp->GetString(), ES_PTR_TO_ARG(pTemp));
+             
+         ImmediateExecuteCommand(szCommandz);
+     }   
+@@ -4652,7 +4652,7 @@ void BeginScriptEvent(KeyValues * pKeyAddon, const char *szEventName)
+         if (pTemp && !FStrEq(pTemp->GetName(), "eof"))
+         {
+             char szCommandz[MAX_COMMAND_STRING];
+-            sprintf (szCommandz, "%s;_mexecl %d\n", pTemp->GetString(), pTemp);
++            sprintf (szCommandz, "%s;_mexecl " ES_PTR_FMT "\n", pTemp->GetString(), ES_PTR_TO_ARG(pTemp));
+             ImmediateExecuteCommand(szCommandz);
+ 
+             DxMsg(1, __FUNCTION__, __LINE__,"Inside BeginScriptEvent6\n");
+@@ -4845,7 +4845,7 @@ ES_CON_COMMAND2(createscriptlist,
+             CREATESUBKEY_ID(pNewGroup, p->GetName(),k, ID_STRING);
+             SETKEYVAL_S(k,"status", p->IsEnabled() ? "enabled" : "disabled");
+             SETKEYVAL_S(k,"type", "txt");
+-            DxMsg(1, __FUNCTION__, __LINE__,"createscriptlist, listing done: %d\n", p->GetName());
++            DxMsg(1, __FUNCTION__, __LINE__,"createscriptlist, listing done: %s\n", p->GetName());
+             if (bDone) return;
+             p = p->m_pNextScript;
+         }
+@@ -5980,7 +5980,7 @@ void FadeClientVolume(int nUserid, float percent, float fadetime, float holdtime
+     if (pPlayer)
+     {
+         engine->FadeClientVolume(pPlayer, percent, fadetime, holdtime, fadeintime);
+-        DxMsg(1, __FUNCTION__, __LINE__, "Fading client volume: %d\n");
++        DxMsg(1, __FUNCTION__, __LINE__, "Fading client volume\n");
+     }
+     else
+     {
+@@ -6611,7 +6611,7 @@ ES_CON_COMMAND2(event,
+     }
+     else
+     {
+-        DxMsg(0, __FUNCTION__, __LINE__, "No valid command situation for es_event! %d, 0x%x\n", nCount, pNewEvent);
++        DxMsg(0, __FUNCTION__, __LINE__, "No valid command situation for es_event! %d, %p\n", nCount, (void *)pNewEvent);
+     }
+ }
+ 
+@@ -7168,7 +7168,7 @@ espy_dbgmsg(PyObject *self, PyObject *args)
+                 while(nSize > 0){
+                     tchar szCommand[1024];
+                     // only append a \n if it's the last message waiting
+-                    sprintf(szCommand, "%0.1000s%s", pStart, nSize <= 1000 ? "\n" : "");
++                    sprintf(szCommand, "%.1000s%s", pStart, nSize <= 1000 ? "\n" : "");
+                     DebugMessageOut(szCommand);
+                     // move to the next 1000 sized chunk
+                     nSize = nSize - 1000;
+@@ -7258,7 +7258,7 @@ espy_showmenu(PyObject *self, PyObject *args)
+     }
+     if (pInt && nUserid > 0)
+     {
+-        DxMsg(4, MSGLOC, "showmenu: %d, %d\n", nDuration, nUserid); 
++        DxMsg(4, MSGLOC, "showmenu: %d, %ld\n", nDuration, nUserid); 
+         UTIL_SendMenu(nUserid, nDuration, szMenuText, szOptions);
+     }
+     else
+@@ -7413,7 +7413,7 @@ void InitPython()
+         //   modules to access.
+ 	    void * handle = 0;
+ 	    handle = dlopen("libpython2.5.so.1.0", RTLD_GLOBAL | RTLD_NOW);
+-	    DxMsg(1, __FUNCTION__, __LINE__, "Handle: %d\n%s\n", handle, dlerror());
++	    DxMsg(1, __FUNCTION__, __LINE__, "Handle: %p\n%s\n", handle, dlerror());
+         sprintf(szLibDir, "sys.path.insert(1,r'%s/_libs/python')", addondir_cvar.GetString());
+ #endif
+         Py_SetPythonHome(szPythonDir);
+-- 
+2.47.3
+

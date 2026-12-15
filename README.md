@@ -5,13 +5,17 @@
 If you ran a Counter-Strike: Source server between 2005 and 2013, you probably used
 [EventScripts](https://web.archive.org/web/20131229192728/http://mattie.info/cs/), Mattie's scripting plugin: classic
 `es_` scripts, Python addons, GunGame, WCS, eXtensible Admin, popups, keygroups… Its last build (2.1.1.379, April 2013)
-stopped working long ago: Valve kept updating the engine, the EventScripts websites went offline, and the core binary was
-never open sourced.
+stopped working long ago: Valve kept updating the engine and the EventScripts websites went offline. Its source stayed
+closed until November 2026, when Mattie published it under the MIT licence
+([github.com/Mattie/eventscripts](https://github.com/Mattie/eventscripts)).
 
 This repository brings that last build back to life on the current CS:S (the 2025 engine branch, `ServerVersion 11003710`)
 without modifying the original binary: a small loader (`es_shim.so`) fixes, from the outside, everything that breaks on
 the modern engine, and three script files of the original package are patched. Everything is documented, the sources of
 both the original release and the fixes are included, and the result is a drop-in `cstrike/` folder.
+
+The same folder also runs on the **64-bit** server (`srcds_linux64`): `mattie_eventscripts_x64.so` is a native build of
+Mattie's source with the fixes made in the source, and Python 2.7. Details: [docs/X64.md](docs/X64.md).
 
 > [!NOTE]
 > Warcraft Source (WCS) runs on this version: [**CSS WCS Remastered**](https://github.com/WareZ57/CSS-WCS-Remastered) is a
@@ -37,13 +41,24 @@ with `./srcds_run`) on Ubuntu 22.04, and on a Debian 13 server:
 | Endurance (bots, map changes, addons reloaded in a loop) | no crash |
 | `es.spawnplayer`, and nested events fired in one command batch (GunGame 5.1 deathmatch and settings changes) | fixed, see [TECHNICAL.md](docs/TECHNICAL.md#10-esspawnplayer-did-nothing) |
 
+On the **64-bit** server (`srcds_linux64`, Debian 13, same `cstrike/` folder), measured on the build in this repository:
+
+| Test | Result |
+|---|---|
+| EventScripts' own test suites (`unittest.cfg`, `es_unittest`, `pyunittest`) | 84/84 script tests, 10/10 Python tests |
+| [`verify_data`](test-addons/verify_data) during a 5-minute game with 10 bots | 1213/1213 |
+| Keygroups, timers, SQLite 3.46 from Python 2.7 (`leaderboard`, `timer_test`, `sql_rank`) | 9/9, 9/9, 4/4 and 40/40 |
+| The loader fixes of the 32-bit build, now made in the source (map change, nested `es.load`, event order, `es.spawnplayer`, UTF-8, paths, upper-case folders, `while`, ESAM offline, `plugin_unload`) | all working, see [docs/X64.md](docs/X64.md) |
+| [CSS WCS Remastered](https://github.com/WareZ57/CSS-WCS-Remastered) with Metamod:Source and SourceMod 1.12 (x86-64), bots playing all 12 races across a map change | passive skills of all 12 races, ultimates and abilities run, XP and levels awarded, no Python exception, no SourceMod error |
+| Endurance: 30 minutes, 10 bots with WCS, map change every 6 minutes, addons reloaded every 3 minutes | server answered every minute, no crash |
+
 ## Requirements
 
 - A **Linux** Counter-Strike: Source dedicated server, up to date (Steam app 232330).
-- The **32-bit** server binary, which is what `./srcds_run` starts by default (`srcds_linux`). EventScripts only exists
-  in 32 bits: the 64-bit binary (`srcds_linux64`) cannot load it.
-- Nothing else: EventScripts ships its own Python 2.5. The loader only needs glibc 2.3.3, and CS:S itself needs 2.29,
-  so any distribution able to run the game will do.
+- The **32-bit** server (`srcds_linux`, what `./srcds_run` starts by default) or the **64-bit** server
+  (`srcds_linux64`, `./srcds_run_64`). Each one loads its own build from the same `cstrike/` folder.
+- Nothing else: EventScripts ships its own Python (2.5 for 32-bit, 2.7 for 64-bit). Both builds need at most glibc
+  2.17, and CS:S itself needs 2.29, so any distribution able to run the game will do.
 - Optional: [Metamod:Source 1.12](https://www.sourcemm.net/downloads.php?branch=stable) and
   [SourceMod 1.12](https://www.sourcemod.net/downloads.php?branch=stable), only for the `est_*` commands of
   [`optional/est_compat`](optional/est_compat). EventScripts itself does not need them.
@@ -63,8 +78,10 @@ That's it. Check in the server console:
 plugin_print
 ```
 
-It must list `Mattie's EventScripts, http://www.eventscripts.com, Version:2.1.1.379`. At startup, the console also shows
-the loader at work:
+It must list `Mattie's EventScripts, http://www.eventscripts.com, Version:2.1.1.379`. The engine also tries the build of
+the other architecture and prints two lines for it, which are expected: `failed to dlopen ... wrong ELF class: ELFCLASS64`
+then `Unable to load plugin "addons/mattie_eventscripts_x64"` on the 32-bit server (`ELFCLASS32` and `"addons/es_shim"`
+on the 64-bit server). On the 32-bit server, the console also shows the loader at work at startup:
 
 ```
 [es_shim] relocations redirected: printf 283, Tokenize 302, Dispatch 1, ClientCommand 1
@@ -136,7 +153,8 @@ the loader source is [`src/es_shim/es_shim.c`](src/es_shim/es_shim.c).
 
 - **Linux only.** The loader is a Linux library; the Windows build of EventScripts (kept in [`original/`](original)) would
   need an equivalent Windows DLL, which does not exist.
-- **32-bit server only** (`srcds_linux`, the default). EventScripts was never built for 64 bits.
+- **64-bit:** Python 2.7 replaces 2.5; see [docs/X64.md](docs/X64.md#differences-from-the-32-bit-package) for the
+  differences.
 - **No es_tools visual effects** (`est_effect`): only the commands listed above are provided by `est_compat`.
 - **`es_install` and the update check are disabled**: their servers have been offline since 2013.
 - **A future Valve update may break something**, as for any server plugin. The fixes target the engine as of 2025

@@ -1,0 +1,1011 @@
+From 9798c54831fe6861e5bc126b8d2c31f4bc91269b Mon Sep 17 00:00:00 2001
+From: WareZ57 <7504466+WareZ57@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 10:40:47 +0100
+Subject: [PATCH 4/7] Linux x86_64: native fixes for the current CS:S server
+
+- Tokenize commands on unsigned bytes (ES_Tokenize) and re-tokenize every
+  EventScripts ConCommand and player command, so UTF-8 words stay whole.
+- Reset g_pPyReturn after each es.* call (nested es.load returned an object
+  it did not own).
+- es__ep moves its own event to the front of the event queue.
+- Collapse '//' in paths before the engine filesystem sees them.
+- Link folders with upper-case letters to lower-case names at load.
+- es_spawnplayer respawns through CCSPlayer::RoundRespawn, found in the
+  game library's symbol table.
+- muParser: value entries take the room of a pointer (float values,
+  64-bit pointers).
+- Export only CreateInterface (a second libstdc++ in the process broke
+  number parsing).
+- linux/: the compat header, Makefile and export map used for the build.
+---
+ linux/Makefile                    |  47 ++++++
+ linux/es_x64_compat.h             |  56 ++++++++
+ linux/exports.map                 |   6 +
+ src/es_cmddef.h                   |  18 ++-
+ src/es_defines.h                  |  23 +++
+ src/es_keygroups.cpp              |  10 +-
+ src/es_linux.cpp                  | 204 ++++++++++++++++++++++++++
+ src/es_linux.h                    |  16 +++
+ src/es_plugin_helpers.cpp         |   4 +-
+ src/es_tokenize.cpp               | 230 ++++++++++++++++++++++++++++++
+ src/mattie_eventscripts.cpp       |  60 +++++++-
+ src/muParser/muParserBytecode.cpp |  15 +-
+ 12 files changed, 667 insertions(+), 22 deletions(-)
+ create mode 100644 linux/Makefile
+ create mode 100644 linux/es_x64_compat.h
+ create mode 100644 linux/exports.map
+ create mode 100644 src/es_linux.cpp
+ create mode 100644 src/es_linux.h
+ create mode 100644 src/es_tokenize.cpp
+
+diff --git a/linux/Makefile b/linux/Makefile
+new file mode 100644
+index 0000000..8e93ac2
+--- /dev/null
++++ b/linux/Makefile
+@@ -0,0 +1,47 @@
++# EventScripts 2.1.1.379 for Counter-Strike: Source, Linux x86_64 (built in manylinux2014_x86_64)
++SRC     ?= /work/eventscripts-src/src
++SDK     ?= /work/hl2sdk-css
++PY      ?= /work/py27/out/py27
++OUT     ?= /work/build/out
++CC      = gcc
++CXX     = g++
++
++DEFS = -DBUILDNUM=379 -DREVISION=remastered_x64 -DPYTHON_SUPPORT -DORANGEBOX -D_LINUX -DLINUX -DPOSIX -DGNUC -DCOMPILER_GCC -DPLATFORM_64BITS -DX64BITS \
++       -DHAVE_STDINT_H -Dstricmp=strcasecmp -D_stricmp=strcasecmp -D_strnicmp=strncasecmp -Dstrnicmp=strncasecmp \
++       -D_snprintf=snprintf -D_vsnprintf=vsnprintf -D_alloca=alloca -DNO_MALLOC_OVERRIDE -DGAME_DLL
++INCS = -I/work/port -I$(SRC) -I$(SRC)/sqlite -I$(SRC)/VirtualMachine -I$(SRC)/muParser -I$(SRC)/vsplib -I$(SRC)/third_party/tre/config -I$(SRC)/third_party/tre/lib \
++       -I$(SDK)/public -I$(SDK)/public/engine -I$(SDK)/public/mathlib -I$(SDK)/public/vstdlib -I$(SDK)/public/tier0 \
++       -I$(SDK)/public/tier1 -I$(SDK)/public/game/server -I$(SDK)/game/shared -I$(SDK)/game/server -I$(SDK)/common \
++       -I$(PY)/include/python2.7
++COMMON  = -m64 -fPIC -O2 -g -pipe -fvisibility=hidden -fno-strict-aliasing -msse2 -Wno-unused -Wno-write-strings -Wformat -Wint-to-pointer-cast
++CFLAGS  = $(COMMON)
++CXXFLAGS = $(COMMON) -std=gnu++14 -fno-threadsafe-statics -Wno-non-virtual-dtor -Wno-overloaded-virtual -fpermissive -include /work/port/es_x64_compat.h
++LIBS = $(SDK)/lib/public/linux64/tier2.a $(SDK)/lib/public/linux64/tier1.a $(SDK)/lib/public/linux64/mathlib.a \
++       -L$(SDK)/lib/public/linux64 -l:libtier0_srv.so -l:libvstdlib_srv.so -L$(PY)/lib -lpython2.7 -lpthread -ldl -lm -lrt
++
++ES_CPP  = $(wildcard $(SRC)/*.cpp) $(wildcard $(SRC)/VirtualMachine/*.cpp) $(wildcard $(SRC)/vsplib/*.cpp) $(wildcard $(SRC)/muParser/*.cpp)
++ES_CPP := $(filter-out $(SRC)/muParser/muParserDLL.cpp,$(ES_CPP))
++SQLITE_C = $(filter-out $(SRC)/sqlite/shell.c $(SRC)/sqlite/tclsqlite.c $(SRC)/sqlite/os_os2.c $(SRC)/sqlite/os_win.c,$(wildcard $(SRC)/sqlite/*.c))
++TRE_C   = $(addprefix $(SRC)/third_party/tre/lib/,tre-ast.c tre-compile.c tre-match-backtrack.c tre-match-parallel.c tre-match-approx.c tre-mem.c tre-parse.c tre-stack.c regcomp.c regexec.c regerror.c)
++
++OBJ = $(patsubst $(SRC)/%.cpp,$(OUT)/obj/%.o,$(ES_CPP)) $(patsubst $(SRC)/%.c,$(OUT)/obj/%.o,$(SQLITE_C) $(TRE_C))
++
++all: $(OUT)/mattie_eventscripts.so
++
++$(OUT)/obj/%.o: $(SRC)/%.cpp
++	@mkdir -p $(dir $@)
++	$(CXX) $(CXXFLAGS) $(DEFS) $(INCS) -c $< -o $@
++
++$(OUT)/obj/sqlite/%.o: $(SRC)/sqlite/%.c
++	@mkdir -p $(dir $@)
++	$(CC) $(CFLAGS) -DNDEBUG -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION -I$(SRC)/sqlite -c $< -o $@
++
++$(OUT)/obj/third_party/%.o: $(SRC)/third_party/%.c
++	@mkdir -p $(dir $@)
++	$(CC) $(CFLAGS) -DHAVE_CONFIG_H -I$(SRC)/third_party/tre/config -I$(SRC)/third_party/tre/lib -c $< -o $@
++
++$(OUT)/mattie_eventscripts.so: $(OBJ)
++	$(CXX) -m64 -shared -o $@ $^ $(LIBS) -Wl,-rpath,'$$ORIGIN/eventscripts/_engines/python/lib' -Wl,--no-undefined -Wl,--version-script=/work/build/exports.map -static-libgcc -static-libstdc++
++
++clean:
++	rm -rf $(OUT)
+diff --git a/linux/es_x64_compat.h b/linux/es_x64_compat.h
+new file mode 100644
+index 0000000..ec153b4
+--- /dev/null
++++ b/linux/es_x64_compat.h
+@@ -0,0 +1,56 @@
++// Force-included first in every C++ file of the Linux x86_64 build (see build/Makefile).
++#ifndef ES_X64_COMPAT_H
++#define ES_X64_COMPAT_H
++#ifdef __cplusplus
++// Python.h must come before the system headers (it sets _POSIX_C_SOURCE/_XOPEN_SOURCE).
++#include <Python.h>
++// The standard C++ headers are parsed before the SDK and EventScripts define their min/max macros.
++#include <algorithm>
++#include <cmath>
++#include <deque>
++#include <fstream>
++#include <iostream>
++#include <list>
++#include <locale>
++#include <map>
++#include <memory>
++#include <sstream>
++#include <stack>
++#include <string>
++#include <vector>
++#include <stdint.h>
++#include <inttypes.h>
++// EventScripts writes some ConVar and KeyValues internals directly, as the 2007 SDK it was written against allowed.
++// Access specifiers do not change the class layout (Itanium C++ ABI), so this only reopens the access.
++#define private public
++#define protected public
++#include "tier1/convar.h"
++#include "tier1/KeyValues.h"
++#undef private
++#undef protected
++
++// The engine tokenizer (CUtlBuffer::ParseToken in tier1) compares a signed char with ' ', so every byte above 0x7F
++// ends a word and UTF-8 text is split inside its characters. ES_Tokenize is the same algorithm on unsigned bytes.
++bool ES_Tokenize( CCommand &command, const char *pCommand );
++
++// Every ConCommand created by EventScripts re-tokenizes the raw command text before running, so console, script and
++// rcon commands reach EventScripts with whole UTF-8 words. Engine commands found by name keep their own Dispatch.
++class ESConCommand : public ConCommand
++{
++public:
++	// Explicit constructors: with an inheriting constructor (using ConCommand::ConCommand) GCC 10 built these
++	// objects with the ConCommand vtable, so Dispatch was never overridden.
++	ESConCommand( const char *pName, FnCommandCallbackVoid_t callback, const char *pHelpString = 0, int flags = 0,
++		FnCommandCompletionCallback completionFunc = 0 )
++		: ConCommand( pName, callback, pHelpString, flags, completionFunc ) {}
++	ESConCommand( const char *pName, FnCommandCallback_t callback, const char *pHelpString = 0, int flags = 0,
++		FnCommandCompletionCallback completionFunc = 0 )
++		: ConCommand( pName, callback, pHelpString, flags, completionFunc ) {}
++	ESConCommand( const char *pName, ICommandCallback *pCallback, const char *pHelpString = 0, int flags = 0,
++		ICommandCompletionCallback *pCommandCompletionCallback = 0 )
++		: ConCommand( pName, pCallback, pHelpString, flags, pCommandCompletionCallback ) {}
++	virtual void Dispatch( const CCommand &command );
++};
++#define ConCommand ESConCommand
++#endif
++#endif
+diff --git a/linux/exports.map b/linux/exports.map
+new file mode 100644
+index 0000000..f796c7b
+--- /dev/null
++++ b/linux/exports.map
+@@ -0,0 +1,6 @@
++/* The engine only needs CreateInterface. Everything else stays local, in particular the static libstdc++ (two
++   copies of its locale facets in one process break number parsing) and the bundled sqlite. */
++{
++  global: CreateInterface;
++  local: *;
++};
+diff --git a/src/es_cmddef.h b/src/es_cmddef.h
+index 76d139c..b66e097 100644
+--- a/src/es_cmddef.h
++++ b/src/es_cmddef.h
+@@ -68,11 +68,15 @@ static PyObject* espy_##name(PyObject *self, PyObject *args)
+     PY_COMMAND_VARARGS(name, description) { \
+     char *szPythonCommandLine = GetPythonCommandLine("es_x"#name, args); \
+ 	CCommand goteam; \
+-	goteam.Tokenize(szPythonCommandLine); \
++	ES_Tokenize(goteam, szPythonCommandLine); \
+     g_pPyReturn = NULL; \
+     do_es_x##name(goteam, false); \
+ 	free(szPythonCommandLine); \
+-    if (g_pPyReturn) return g_pPyReturn; \
++    /* Take the result and reset g_pPyReturn: an outer es.* call (es.load running an addon that calls */ \
++    /* es.entitygetvalue) must not return the same object a second time without a reference. */ \
++    PyObject *pPyReturn = g_pPyReturn; \
++    g_pPyReturn = NULL; \
++    if (pPyReturn) return pPyReturn; \
+     Py_INCREF(g_pPyNone); \
+     return g_pPyNone;\
+ }
+@@ -125,7 +129,7 @@ static void old_es_x##name() {  \
+ 	CCommand args; \
+ 	char szPreparseCommand[MAX_COMMAND_STRING]; \
+     sprintf(szPreparseCommand, "%s %s\n", engine->Cmd_Argv(0), engine->Cmd_Args()); \
+-	args.Tokenize(szPreparseCommand); \
++	ES_Tokenize(args, szPreparseCommand); \
+ 	es_x##name(args); \
+ } \
+ static void es_##name(const CCommand &args); \
+@@ -134,7 +138,7 @@ static void old_es_##name() {  \
+ CCommand args; \
+ char szPreparseCommand[MAX_COMMAND_STRING]; \
+ sprintf(szPreparseCommand, "%s %s\n", engine->Cmd_Argv(0), engine->Cmd_Args()); \
+-args.Tokenize(szPreparseCommand); \
++ES_Tokenize(args, szPreparseCommand); \
+ es_##name(args); \
+ } \
+ ES_CON_COMMAND4_NON_ESX(name, name2, description) \
+@@ -146,7 +150,7 @@ static void es_##name(const CCommand &args) { \
+     szExpandCommand[0]='\0'; \
+     if (ParseCommand(args, szExpandCommand, 0, args.ArgC(),'\0')>0)  { \
+ 		CCommand goteam; \
+-		goteam.Tokenize(szExpandCommand); \
++		ES_Tokenize(goteam, szExpandCommand); \
+         do_es_x##name(goteam, true); \
+         return; \
+     } \
+@@ -181,7 +185,7 @@ static void es_##name(const CCommand &args) { \
+     szExpandCommand[0]='\0'; \
+     if (ParseCommand(args, szExpandCommand, 0, args.ArgC(),'\0')>0)  { \
+ 		CCommand goteam; \
+-		goteam.Tokenize(szExpandCommand); \
++		ES_Tokenize(goteam, szExpandCommand); \
+         do_es_x##name(goteam, true); \
+         return; \
+     } \
+@@ -295,7 +299,7 @@ static void es_##name(const CCommand &args) { \
+ 	CCommand args; \
+ 	char szPreparseCommandx[MAX_COMMAND_STRING]; \
+ 	sprintf(szPreparseCommandx, "%s %s\n", ARGV(0), ARGS()); \
+-	args.Tokenize(szPreparseCommandx);
++	ES_Tokenize(args, szPreparseCommandx);
+ #endif
+ 
+ int ParseCommand(const CCommand &args, char * szDestination, int nToken, int nMaxTokens, char appendChar = '\n');
+diff --git a/src/es_defines.h b/src/es_defines.h
+index 7ab61db..1fed375 100644
+--- a/src/es_defines.h
++++ b/src/es_defines.h
+@@ -17,10 +17,33 @@
+ // They must keep all their bits on 64-bit builds: written with ES_PTR_FMT, read with ES_ARG_TO_PTR.
+ #include <stdint.h>
+ #include <stdlib.h>
++#include <stdio.h>
+ #define ES_PTR_FMT "%llu"
+ #define ES_PTR_TO_ARG(p) ((unsigned long long)(uintptr_t)(p))
+ #define ES_ARG_TO_PTR(type, s) ((type)(uintptr_t)strtoull((s), NULL, 10))
+ 
++// Paths are built with formats such as "%s/%s/es_%s_db.txt"; an empty part leaves "//" in the result, which the
++// current engine filesystem refuses ("cfg//es_x_db.txt"). Collapse repeated slashes in place before using a path.
++inline char *ES_CollapseSlashes(char *szPath)
++{
++    char *pOut = szPath;
++    for (const char *pIn = szPath; *pIn; ++pIn)
++    {
++        if (*pIn == '/' && pOut > szPath && pOut[-1] == '/')
++            continue;
++        *pOut++ = *pIn;
++    }
++    *pOut = '\0';
++    return szPath;
++}
++
++// The same for a path that must not be changed (a Python string, a const argument): copies it into szBuffer.
++inline const char *ES_CleanPath(const char *szPath, char *szBuffer, size_t nSize)
++{
++    snprintf(szBuffer, nSize, "%s", szPath);
++    return ES_CollapseSlashes(szBuffer);
++}
++
+ #endif
+ 
+ 
+diff --git a/src/es_keygroups.cpp b/src/es_keygroups.cpp
+index c3b365d..c947592 100644
+--- a/src/es_keygroups.cpp
++++ b/src/es_keygroups.cpp
+@@ -370,7 +370,7 @@ ES_CON_COMMAND2(keygroupload,
+     }
+ 
+     KeyValues *pNewGroup = pUserGroups->FindKey(args.Arg(1), true);
+-    if (!pNewGroup->LoadFromFile(filesystem, szFullPath))
++    if (!pNewGroup->LoadFromFile(filesystem, ES_CollapseSlashes(szFullPath)))
+     {
+         ErrMsg(0,"ERROR: Could not load keygroup: %s!\n", szFullPath);
+         ErrVar("Keygroup not found");
+@@ -418,7 +418,7 @@ ES_CON_COMMAND2(keygroupsave,
+         ErrVar("Key not found");
+         return;
+     }
+-    if (!pNewGroup->SaveToFile(filesystem, szFullPath))
++    if (!pNewGroup->SaveToFile(filesystem, ES_CollapseSlashes(szFullPath)))
+     {
+         ErrMsg(0,"ERROR: Could not save keygroup file: %s!\n", szFullPath);
+         ErrVar("Keygroup could not be saved");
+@@ -1179,7 +1179,8 @@ PY_COMMAND_VARARGS(keypsavetofile,
+     }
+     if (pKey)
+     {
+-        pKey->SaveToFile(filesystem, szString);
++        char szPath[MAX_PATH];
++        pKey->SaveToFile(filesystem, ES_CleanPath(szString, szPath, sizeof(szPath)));
+     }
+     Py_INCREF(g_pPyNone);
+     return g_pPyNone;
+@@ -1196,7 +1197,8 @@ PY_COMMAND_VARARGS(keyploadfromfile,
+     }
+     if (pKey)
+     {
+-        pKey->LoadFromFile(filesystem, szString);
++        char szPath[MAX_PATH];
++        pKey->LoadFromFile(filesystem, ES_CleanPath(szString, szPath, sizeof(szPath)));
+     }
+     Py_INCREF(g_pPyNone);
+     return g_pPyNone;
+diff --git a/src/es_linux.cpp b/src/es_linux.cpp
+new file mode 100644
+index 0000000..a8be88e
+--- /dev/null
++++ b/src/es_linux.cpp
+@@ -0,0 +1,204 @@
++// Linux port: fixes for the current Counter-Strike: Source dedicated server.
++//
++// - Folders with upper-case letters: the engine filesystem looks folders up in lower case (only the final file name
++//   is matched case-insensitively), so addons/eventscripts/corelib/interfaces/AuthorizationService/... cannot be read
++//   through it (keygroups, exec). A lower-case symbolic link is created next to each such folder.
++// - es_spawnplayer: CBaseEntity spawning no longer respawns a dead player. server_srv.so does not export its
++//   functions, but it keeps its symbol table: UTIL_PlayerByUserId and CCSPlayer::RoundRespawn are read from it,
++//   as SourceMod does for its "@symbol" gamedata entries.
++#ifndef WIN32
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE 1	// dladdr, dlinfo
++#endif
++#include <ctype.h>
++#include <dlfcn.h>
++#include <elf.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <ftw.h>
++#include <link.h>
++#include <limits.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#include <string>
++#include <vector>
++#include "tier0/dbg.h"
++#include "es_linux.h"
++
++// ---------------------------------------------------------------------------------------------------------------------
++// Lower-case links for folders with upper-case letters
++
++namespace
++{
++std::vector<std::string> *g_pUpperDirs = NULL;
++
++int CollectUpperDir( const char *szPath, const struct stat *pStat, int nType, struct FTW *pFtw )
++{
++	if ( nType != FTW_D )
++		return 0;
++	const char *szName = szPath + pFtw->base;
++	for ( const char *p = szName; *p; ++p )
++	{
++		if ( isupper( (unsigned char)*p ) )
++		{
++			g_pUpperDirs->push_back( szPath );
++			break;
++		}
++	}
++	return 0;
++}
++}
++
++int ES_LinkUpperCaseFolders( const char *szGameDir )
++{
++	static const char *s_Roots[] = { "addons/eventscripts", "cfg" };
++	std::vector<std::string> dirs;
++	g_pUpperDirs = &dirs;
++	for ( size_t i = 0; i < sizeof( s_Roots ) / sizeof( s_Roots[0] ); ++i )
++	{
++		std::string root = std::string( szGameDir ) + "/" + s_Roots[i];
++		// FTW_PHYS: links are not followed, so the links made here (and any loop) are never walked.
++		nftw( root.c_str(), CollectUpperDir, 16, FTW_PHYS );
++	}
++	g_pUpperDirs = NULL;
++
++	int nCreated = 0;
++	for ( size_t i = 0; i < dirs.size(); ++i )
++	{
++		const std::string &path = dirs[i];
++		size_t nSlash = path.rfind( '/' );
++		std::string name = path.substr( nSlash + 1 );
++		std::string lower = name;
++		for ( size_t c = 0; c < lower.size(); ++c )
++			lower[c] = tolower( (unsigned char)lower[c] );
++		std::string link = path.substr( 0, nSlash + 1 ) + lower;
++
++		struct stat st;
++		if ( lstat( link.c_str(), &st ) == 0 )
++			continue;	// a file, folder or link of that name already exists: leave it
++		// Relative target: the link stays valid if the game folder is moved or mounted elsewhere.
++		if ( symlink( name.c_str(), link.c_str() ) == 0 )
++			++nCreated;
++		else
++			Warning( "[EventScripts] Could not link %s to %s: %s\n", link.c_str(), name.c_str(), strerror( errno ) );
++	}
++	return nCreated;
++}
++
++// ---------------------------------------------------------------------------------------------------------------------
++// Functions of server_srv.so found in its symbol table
++
++namespace
++{
++typedef void *( *PlayerByUserIdFn )( int nUserid );
++typedef void ( *RoundRespawnFn )( void *pThis );	// CCSPlayer::RoundRespawn(), non-virtual: "this" is the first argument
++
++PlayerByUserIdFn g_pPlayerByUserId = NULL;
++RoundRespawnFn g_pRoundRespawn = NULL;
++
++// Looks the names up in the .symtab of the ELF file mapped at pFile. Returns the number of names found.
++int FindSymbols( const unsigned char *pFile, size_t nSize, const char **szNames, Elf64_Addr *pValues, int nNames )
++{
++	if ( nSize < sizeof( Elf64_Ehdr ) )
++		return 0;
++	const Elf64_Ehdr *pEhdr = (const Elf64_Ehdr *)pFile;
++	if ( memcmp( pEhdr->e_ident, ELFMAG, SELFMAG ) != 0 || pEhdr->e_ident[EI_CLASS] != ELFCLASS64 )
++		return 0;
++	if ( pEhdr->e_shoff == 0 || pEhdr->e_shentsize != sizeof( Elf64_Shdr )
++	     || pEhdr->e_shoff + (size_t)pEhdr->e_shnum * sizeof( Elf64_Shdr ) > nSize )
++		return 0;
++	const Elf64_Shdr *pShdrs = (const Elf64_Shdr *)( pFile + pEhdr->e_shoff );
++
++	int nFound = 0;
++	for ( int s = 0; s < pEhdr->e_shnum; ++s )
++	{
++		const Elf64_Shdr &symtab = pShdrs[s];
++		if ( symtab.sh_type != SHT_SYMTAB || symtab.sh_link >= pEhdr->e_shnum )
++			continue;
++		const Elf64_Shdr &strtab = pShdrs[symtab.sh_link];
++		if ( symtab.sh_offset + symtab.sh_size > nSize || strtab.sh_offset + strtab.sh_size > nSize )
++			continue;
++		const Elf64_Sym *pSyms = (const Elf64_Sym *)( pFile + symtab.sh_offset );
++		const char *pStr = (const char *)( pFile + strtab.sh_offset );
++		size_t nSyms = symtab.sh_size / sizeof( Elf64_Sym );
++		for ( size_t i = 0; i < nSyms; ++i )
++		{
++			const Elf64_Sym &sym = pSyms[i];
++			if ( ELF64_ST_TYPE( sym.st_info ) != STT_FUNC || sym.st_value == 0 || sym.st_name >= strtab.sh_size )
++				continue;
++			const char *szName = pStr + sym.st_name;
++			for ( int n = 0; n < nNames; ++n )
++			{
++				if ( !pValues[n] && strcmp( szName, szNames[n] ) == 0 )
++				{
++					pValues[n] = sym.st_value;
++					++nFound;
++				}
++			}
++		}
++	}
++	return nFound;
++}
++}
++
++bool ES_FindServerFunctions( void *pAddressInServer )
++{
++	g_pPlayerByUserId = NULL;
++	g_pRoundRespawn = NULL;
++
++	Dl_info info;
++	if ( !pAddressInServer || !dladdr( pAddressInServer, &info ) || !info.dli_fname )
++		return false;
++
++	// The load bias of the library (l_addr), to which the symbol values are relative.
++	void *hServer = dlopen( info.dli_fname, RTLD_NOW | RTLD_NOLOAD );
++	if ( !hServer )
++		return false;
++	struct link_map *pMap = NULL;
++	bool bHaveMap = dlinfo( hServer, RTLD_DI_LINKMAP, &pMap ) == 0 && pMap;
++	ElfW(Addr) nBias = bHaveMap ? pMap->l_addr : 0;
++	dlclose( hServer );
++	if ( !bHaveMap )
++		return false;
++
++	int fd = open( info.dli_fname, O_RDONLY | O_CLOEXEC );
++	if ( fd < 0 )
++		return false;
++	struct stat st;
++	void *pFile = MAP_FAILED;
++	if ( fstat( fd, &st ) == 0 && st.st_size > 0 )
++		pFile = mmap( NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0 );
++	close( fd );
++	if ( pFile == MAP_FAILED )
++		return false;
++
++	const char *szNames[] = { "_Z19UTIL_PlayerByUserIdi", "_ZN9CCSPlayer12RoundRespawnEv" };
++	Elf64_Addr values[2] = { 0, 0 };
++	int nFound = FindSymbols( (const unsigned char *)pFile, st.st_size, szNames, values, 2 );
++	munmap( pFile, st.st_size );
++	if ( nFound != 2 )
++		return false;
++
++	g_pPlayerByUserId = (PlayerByUserIdFn)( nBias + values[0] );
++	g_pRoundRespawn = (RoundRespawnFn)( nBias + values[1] );
++	return true;
++}
++
++bool ES_HaveRoundRespawn()
++{
++	return g_pPlayerByUserId && g_pRoundRespawn;
++}
++
++bool ES_RoundRespawn( int nUserid )
++{
++	if ( !ES_HaveRoundRespawn() )
++		return false;
++	void *pPlayer = g_pPlayerByUserId( nUserid );
++	if ( !pPlayer )
++		return false;
++	g_pRoundRespawn( pPlayer );
++	return true;
++}
++#endif
+diff --git a/src/es_linux.h b/src/es_linux.h
+new file mode 100644
+index 0000000..10d3775
+--- /dev/null
++++ b/src/es_linux.h
+@@ -0,0 +1,16 @@
++#ifndef ES_LINUX_H
++#define ES_LINUX_H
++#ifndef WIN32
++// Creates a lower-case symbolic link next to each folder with upper-case letters under addons/eventscripts and cfg,
++// so the engine filesystem can reach it. Returns the number of links created.
++int ES_LinkUpperCaseFolders( const char *szGameDir );
++
++// Finds UTIL_PlayerByUserId and CCSPlayer::RoundRespawn in the symbol table of the game library that contains
++// pAddressInServer (its CreateInterface). Returns false if they are not there.
++bool ES_FindServerFunctions( void *pAddressInServer );
++bool ES_HaveRoundRespawn();
++
++// Respawns the player with this userid through the game's CCSPlayer::RoundRespawn. False if it cannot.
++bool ES_RoundRespawn( int nUserid );
++#endif
++#endif
+diff --git a/src/es_plugin_helpers.cpp b/src/es_plugin_helpers.cpp
+index a507cc2..33f1819 100644
+--- a/src/es_plugin_helpers.cpp
++++ b/src/es_plugin_helpers.cpp
+@@ -39,6 +39,7 @@
+ #include "iservernetworkable.h"
+ #include "shareddefs.h"
+ #include "es_strutils.h"
++#include "es_defines.h"
+ #include "inetchannelinfo.h"
+ #include "filesystem.h"
+ #ifdef ORANGEBOX
+@@ -262,7 +263,8 @@ extern IServerTools *tools;
+     {
+         KeyValues * pEvents = new KeyValues("events");
+         KeyValues *kv;
+-        if (!pEvents->LoadFromFile(filesystem, szFileName))
++        char szPath[MAX_PATH];
++        if (!pEvents->LoadFromFile(filesystem, ES_CleanPath(szFileName, szPath, sizeof(szPath))))
+         {
+             ErrVar("Couldn't load events file.");
+             return FALSE;
+diff --git a/src/es_tokenize.cpp b/src/es_tokenize.cpp
+new file mode 100644
+index 0000000..b207520
+--- /dev/null
++++ b/src/es_tokenize.cpp
+@@ -0,0 +1,230 @@
++// Linux x86_64 port: a tokenizer for EventScripts commands that keeps UTF-8 words whole.
++//
++// It follows CCommand::Tokenize and CUtlBuffer::ParseToken from tier1 step by step (white space and // comments,
++// quoted strings, the break characters {}()':, and the ArgS offset rules), with one change: bytes are compared as
++// unsigned, so a byte above 0x7F is part of a word instead of a separator. On ASCII input the result is the same.
++// ConCommand is renamed ESConCommand for the rest of EventScripts (es_x64_compat.h); here it means the SDK class.
++#undef ConCommand
++#include <ctype.h>
++#include <string.h>
++#include "tier1/characterset.h"
++#include "tier0/dbg.h"
++
++namespace
++{
++// The parts of a read-only text CUtlBuffer that ParseToken uses: reading past the end sets the error flag for good,
++// and a read that fails returns 0.
++struct Reader
++{
++	const char *m_pBuf;
++	int m_nLen;
++	int m_nGet;
++	bool m_bOverflow;
++
++	bool IsValid() const { return !m_bOverflow; }
++	bool CheckGet( int nSize )
++	{
++		if ( m_bOverflow )
++			return false;
++		if ( m_nGet + nSize > m_nLen )
++		{
++			m_bOverflow = true;
++			return false;
++		}
++		return true;
++	}
++	unsigned char GetChar()
++	{
++		if ( !CheckGet( 1 ) )
++			return 0;
++		return (unsigned char)m_pBuf[m_nGet++];
++	}
++	void EatWhiteSpace()
++	{
++		if ( !IsValid() )
++			return;
++		while ( CheckGet( 1 ) && isspace( (unsigned char)m_pBuf[m_nGet] ) )
++			++m_nGet;
++	}
++	bool EatCPPComment()
++	{
++		if ( !IsValid() )
++			return false;
++		// A peek does not set the error flag.
++		if ( m_nGet + 2 > m_nLen || m_pBuf[m_nGet] != '/' || m_pBuf[m_nGet + 1] != '/' )
++			return false;
++		m_nGet += 2;
++		for ( unsigned char c = GetChar(); IsValid(); c = GetChar() )
++		{
++			if ( c == '\n' )
++				break;
++		}
++		return true;
++	}
++};
++
++bool InSet( const characterset_t &set, unsigned char c )
++{
++	return set.set[c] != 0;
++}
++
++int ParseToken( Reader &buf, const characterset_t &breaks, char *pTokenBuf, int nMaxLen )
++{
++	pTokenBuf[0] = 0;
++	while ( true )
++	{
++		if ( !buf.IsValid() )
++			return -1;
++		buf.EatWhiteSpace();
++		if ( !buf.EatCPPComment() )
++			break;
++	}
++
++	unsigned char c = buf.GetChar();
++	if ( c == 0 )
++		return -1;
++
++	if ( c == '\"' )
++	{
++		int nLen = 0;
++		while ( buf.IsValid() )
++		{
++			c = buf.GetChar();
++			if ( c == '\"' || !c )
++			{
++				pTokenBuf[nLen] = 0;
++				return nLen;
++			}
++			pTokenBuf[nLen] = (char)c;
++			if ( ++nLen == nMaxLen )
++			{
++				pTokenBuf[nLen - 1] = 0;
++				return nMaxLen;
++			}
++		}
++		pTokenBuf[nLen] = 0;
++		return nLen;
++	}
++
++	if ( InSet( breaks, c ) )
++	{
++		pTokenBuf[0] = (char)c;
++		pTokenBuf[1] = 0;
++		return 1;
++	}
++
++	int nLen = 0;
++	while ( true )
++	{
++		pTokenBuf[nLen] = (char)c;
++		if ( ++nLen == nMaxLen )
++		{
++			pTokenBuf[nLen - 1] = 0;
++			return nMaxLen;
++		}
++		c = buf.GetChar();
++		if ( !buf.IsValid() )
++			break;
++		if ( InSet( breaks, c ) || c == '\"' || c <= ' ' )
++		{
++			--buf.m_nGet;
++			break;
++		}
++	}
++	pTokenBuf[nLen] = 0;
++	return nLen;
++}
++
++const characterset_t &BreakSet()
++{
++	static characterset_t s_BreakSet;
++	static bool s_bBuilt = false;
++	if ( !s_bBuilt )
++	{
++		CharacterSetBuild( &s_BreakSet, "{}()':" );
++		s_bBuilt = true;
++	}
++	return s_BreakSet;
++}
++}
++
++bool ES_Tokenize( CCommand &command, const char *pCommand )
++{
++	command.Reset();
++	if ( !pCommand )
++		return false;
++
++	int nLen = strlen( pCommand );
++	if ( nLen >= CCommand::COMMAND_MAX_LENGTH - 1 )
++	{
++		Warning( "CCommand::Tokenize: Encountered command which overflows the tokenizer buffer.. Skipping!\n" );
++		return false;
++	}
++	memcpy( command.m_pArgSBuffer, pCommand, nLen + 1 );
++
++	Reader buf = { command.m_pArgSBuffer, nLen, 0, false };
++	const characterset_t &breaks = BreakSet();
++	int nArgvBufferSize = 0;
++	while ( buf.IsValid() && command.m_nArgc < CCommand::COMMAND_MAX_ARGC )
++	{
++		if ( nArgvBufferSize >= CCommand::COMMAND_MAX_LENGTH )
++		{
++			command.Reset();
++			return false;
++		}
++
++		char *pArgvBuf = &command.m_pArgvBuffer[nArgvBufferSize];
++		int nMaxLen = CCommand::COMMAND_MAX_LENGTH - nArgvBufferSize;
++		int nStartGet = buf.m_nGet;
++		int nSize = ParseToken( buf, breaks, pArgvBuf, nMaxLen );
++		if ( nSize < 0 )
++			break;
++		if ( nSize >= nMaxLen )
++		{
++			command.Reset();
++			return false;
++		}
++
++		if ( command.m_nArgc == 1 )
++		{
++			// Where ArgS starts: after the first argument, and after its closing quote if it had one.
++			command.m_nArgv0Size = buf.m_nGet;
++			bool bFoundEndQuote = command.m_pArgSBuffer[command.m_nArgv0Size - 1] == '\"';
++			if ( bFoundEndQuote )
++				--command.m_nArgv0Size;
++			command.m_nArgv0Size -= nSize;
++			bool bFoundStartQuote = ( command.m_nArgv0Size > nStartGet ) && ( command.m_pArgSBuffer[command.m_nArgv0Size - 1] == '\"' );
++			if ( bFoundStartQuote )
++				--command.m_nArgv0Size;
++		}
++
++		command.m_ppArgv[command.m_nArgc++] = pArgvBuf;
++		if ( command.m_nArgc >= CCommand::COMMAND_MAX_ARGC )
++			Warning( "CCommand::Tokenize: Encountered command which overflows the argument buffer.. Clamped!\n" );
++
++		nArgvBufferSize += nSize + 1;
++		if ( nArgvBufferSize > CCommand::COMMAND_MAX_LENGTH )
++		{
++			command.Reset();
++			return false;
++		}
++	}
++	return true;
++}
++
++// Set by EventScripts commands to the command they run, read later by es.getargv/getargs/getargc.
++extern const CCommand *g_pCmdArg;
++
++void ESConCommand::Dispatch( const CCommand &command )
++{
++	CCommand utf8;
++	if ( !ES_Tokenize( utf8, command.GetCommandString() ) || utf8.ArgC() == 0 )
++	{
++		ConCommand::Dispatch( command );
++		return;
++	}
++	ConCommand::Dispatch( utf8 );
++	// Do not leave g_pCmdArg on this stack frame.
++	if ( g_pCmdArg == &utf8 )
++		g_pCmdArg = &command;
++}
+diff --git a/src/mattie_eventscripts.cpp b/src/mattie_eventscripts.cpp
+index 91345ae..7d3e541 100644
+--- a/src/mattie_eventscripts.cpp
++++ b/src/mattie_eventscripts.cpp
+@@ -67,6 +67,7 @@ class CBasePlayer;
+ #include "server_class.h"
+ #include "ehandle.h"
+ #include "es_debug.h"
++#include "es_linux.h"
+ #include "VirtualMachine/VirtualMachine.h"
+ #include "shake.h"
+ #include "IEffects.h"
+@@ -405,7 +406,7 @@ void ExecuteCommandNow(char *szCommandOrig)
+     strcpy(szCommand, szCommandOrig);
+     TrimEol(szCommand);
+ 	CCommand c;
+-	if (c.Tokenize(szCommand))
++	if (ES_Tokenize(c, szCommand))
+ 	{
+ 		const char *name = c.Arg(0);
+ 		ConCommandBase *pPtr = cvarmanager->FindCommand(name);
+@@ -1239,6 +1240,14 @@ bool CEventScriptsPlugin::Load(	CreateInterfaceFn interfaceFactory, CreateInterf
+     // store the addon path in the variable
+     engine->GetGameDir(szTempPath, MAX_COMMAND_STRING-1);
+     gamedir_cvar.SetValue(szTempPath);
++#ifndef WIN32
++    // Before any keygroup or cfg under a folder with upper-case letters is read through the engine filesystem.
++    int nLinks = ES_LinkUpperCaseFolders(szTempPath);
++    if (nLinks > 0)
++        Msg("[EventScripts] Linked %d folder(s) with upper-case letters to lower-case names.\n", nLinks);
++    if (!ES_FindServerFunctions((void *)gameServerFactory))
++        Msg("[EventScripts] CCSPlayer::RoundRespawn not found in the game library: es_spawnplayer only spawns the entity.\n");
++#endif
+ 
+ 
+     g_nEifaceLevel = interface_cvar.GetInt();
+@@ -1353,10 +1362,11 @@ void CEventScriptsPlugin::ExecAllRegistered( const char *szEvent )
+                 DxMsg(3, __FUNCTION__, __LINE__,"ExecAllRegistered2 found value: %s with int: %d\n", pTemp->GetName(), pTemp->GetInt());
+                 char szCommand[MAX_COMMAND_STRING];
+                 sprintf(szCommand, "cfg/%s/%s/%s.cfg", scriptdir_cvar.GetString(), pTemp->GetName(), szEvent);
+-                if (filesystem->FileExists(szCommand))
++                if (filesystem->FileExists(ES_CollapseSlashes(szCommand)))
+                 {
+                     // build the client command
+                     sprintf(szCommand, "%s %s/%s/%s.cfg\n", execmd_cvar.GetString(), scriptdir_cvar.GetString(), pTemp->GetName(), szEvent);
++                    ES_CollapseSlashes(szCommand);
+                     DxMsg(2, __FUNCTION__, __LINE__,"Sending %s command for %s/%s/%s.\n", execmd_cvar.GetString(), scriptdir_cvar.GetString(), pTemp->GetName(), szEvent);
+                     ServerCommand(szCommand); 
+                 }
+@@ -1396,7 +1406,7 @@ bool CEventScriptsPlugin::RegisteredScriptExists( const char *szEvent )
+             if (pTemp->GetInt()>0) {
+                 char szCommand[MAX_COMMAND_STRING];
+                 sprintf(szCommand, "cfg/%s/%s/%s.cfg", scriptdir_cvar.GetString(), pTemp->GetName(), szEvent);
+-                if (filesystem->FileExists(szCommand))
++                if (filesystem->FileExists(ES_CollapseSlashes(szCommand)))
+                 {
+                     return TRUE;
+                 }
+@@ -1731,12 +1741,22 @@ PLUGIN_RESULT CEventScriptsPlugin::ClientConnect( bool *bAllowConnect, edict_t *
+ // Purpose: called when a client types in a command (only a subset of commands however, not CON_COMMAND's)
+ //---------------------------------------------------------------------------------
+ #ifdef ORANGEBOX
+-PLUGIN_RESULT CEventScriptsPlugin::ClientCommand( edict_t *pEntity, const CCommand &args)
++PLUGIN_RESULT CEventScriptsPlugin::ClientCommand( edict_t *pEntity, const CCommand &rawargs)
+ #else
+ PLUGIN_RESULT CEventScriptsPlugin::ClientCommand( edict_t *pEntity)
+ #endif
+ {
+ #ifdef ORANGEBOX
++	// Player commands and chat come tokenized by the engine, which splits UTF-8 words: tokenize the raw text again.
++	// It cannot fail where the engine's own tokenizer succeeded (same length limits).
++	CCommand args;
++	ES_Tokenize( args, rawargs.GetCommandString() );
++	// g_pCmdArg outlives this call (es.getargv): point it back at the engine's command when we return.
++	struct RestoreCmdArg
++	{
++		const CCommand *m_pLocal, *m_pEngine;
++		~RestoreCmdArg() { if ( g_pCmdArg == m_pLocal ) g_pCmdArg = m_pEngine; }
++	} restoreCmdArg = { &args, &rawargs };
+ 	g_pCmdArg = &args;
+ #endif
+ 	const char *pcmd = ARGV(0);
+@@ -1864,7 +1884,7 @@ void CEventScriptsPlugin::FireGameEvent( IGameEvent *event )
+ 
+         char szCommand[1028];
+         sprintf(szCommand, "cfg/%s/%s.cfg", scriptdir_cvar.GetString(), name);
+-        bool bRootCfgExists = filesystem->FileExists(szCommand);
++        bool bRootCfgExists = filesystem->FileExists(ES_CollapseSlashes(szCommand));
+         if(bRootCfgExists || RegisteredScriptExists(name) || AnyScriptEventExists(name))
+         {
+             DxMsg(2, __FUNCTION__, __LINE__,"Event has a script-- building extended variables.\n");
+@@ -1959,6 +1979,7 @@ void CEventScriptsPlugin::FireGameEvent( IGameEvent *event )
+             {
+                 // build the client command
+                 sprintf(szCommand, "%s %s/%s.cfg\n", execmd_cvar.GetString(), scriptdir_cvar.GetString(), name);
++                ES_CollapseSlashes(szCommand);
+                 DxMsg(2, __FUNCTION__, __LINE__,"Sending %s command for %s.\n", execmd_cvar.GetString(), name);
+                 ServerCommand(szCommand); 
+             }
+@@ -2337,6 +2358,26 @@ CON_COMMAND( es__ep, "Internal command used by EventScripts. Do not use unless y
+         gameeventmanager->FreeEvent(pEventScriptsKey);
+     }
+     DxMsg(5, __FUNCTION__, __LINE__,"Popping event pointer.\n");
++    if (pEvent && g_pEventQueue.Count() > 1)
++    {
++        // es__ep commands can come out of queue order when an event fires while another one is handled and a script
++        // keeps firing events (a cfg setting several cvars). Move the event named by the argument to the front, so
++        // it is the one removed here and no other queued event is freed below while still queued.
++        CUtlVector<IGameEvent *> others;
++        bool bFound = false;
++        for (int nLeft = g_pEventQueue.Count(); nLeft > 0; --nLeft)
++        {
++            IGameEvent *pQueued = g_pEventQueue.RemoveAtHead();
++            if (!bFound && pQueued == pEvent)
++                bFound = true;
++            else
++                others.AddToTail(pQueued);
++        }
++        if (bFound)
++            g_pEventQueue.Insert(pEvent);
++        for (int i = 0; i < others.Count(); i++)
++            g_pEventQueue.Insert(others[i]);
++    }
+     if(g_pEventQueue.Count()>0)
+     {
+         DxMsg(5, __FUNCTION__, __LINE__,"Counted event pointer, grabbing.\n");
+@@ -2499,6 +2540,12 @@ ES_CON_COMMAND2(spawnplayer,
+     int nIndex = g_EventScriptsPlugin.LookupIndexByUserID(atoi(args.Arg(1)));
+ 	if (nIndex) {
+ 		void *j = g_EventScriptsPlugin.GetEntityByIndex(nIndex);
++#ifndef WIN32
++		// Spawning the entity no longer respawns a dead player: use the game's own respawn when it was found.
++		if (j && ES_RoundRespawn(atoi(args.Arg(1)))) {
++			// respawned
++		} else
++#endif
+ 		if (j) {
+ 			tools->DispatchSpawn((CBaseEntity*)j);
+ 		}
+@@ -4579,6 +4626,7 @@ ES_CON_COMMAND2(old_mexec,
+     char szFile[MAX_COMMAND_STRING];
+     sprintf(szFile, "cfg/%s", args.ArgS());
+     KeyValues *pNewKey = pMexec->FindKey(szFile);
++    ES_CollapseSlashes(szFile);
+     if (!pNewKey || pNewKey->GetInt("filetime") < filesystem->GetFileTime(szFile))
+     {
+         if (pNewKey) pNewKey->deleteThis();
+@@ -4755,7 +4803,7 @@ void LoadAddonFile(const char *szAddon)
+         sprintf(szScriptFile, "addons/eventscripts/%s/es_%s.txt", szAddonName, pFilename);
+         DxMsg(1, __FUNCTION__, __LINE__, "%s\n", szScriptFile);
+         FileHandle_t fFile = NULL;
+-        fFile = filesystem->Open(szScriptFile, "r"); 
++        fFile = filesystem->Open(ES_CollapseSlashes(szScriptFile), "r"); 
+ 		DxMsg(2, __FUNCTION__, __LINE__,"LoadAddonFile()c.\n");
+         if (fFile) 
+         {
+diff --git a/src/muParser/muParserBytecode.cpp b/src/muParser/muParserBytecode.cpp
+index a089e12..8ef4269 100644
+--- a/src/muParser/muParserBytecode.cpp
++++ b/src/muParser/muParserBytecode.cpp
+@@ -19,6 +19,7 @@
+ #include "muParserBytecode.h"
+ 
+ #include <cassert>
++#include <cstring>
+ #include <string>
+ #include <stack>
+ #include <vector>
+@@ -41,7 +42,9 @@ namespace mu
+   ParserByteCode::ParserByteCode()
+     :m_iStackPos(0)
+     ,m_vBase()
+-    ,mc_iSizeVal( sizeof(value_type) / sizeof(map_type) )
++    // A value entry takes at least the room of a pointer: the interpreter skips a variable entry (which holds a
++    // pointer) by the value size. With float values and 64-bit pointers the two sizes differ otherwise.
++    ,mc_iSizeVal( (int)(std::max(sizeof(value_type), sizeof(value_type*)) / sizeof(map_type)) )
+     ,mc_iSizePtr( std::max( (int)sizeof(value_type*) / 
+                             (int)sizeof(map_type), 1 ) )
+     ,mc_iSizeValEntry( 2 + mc_iSizeVal)
+@@ -61,8 +64,9 @@ namespace mu
+       Implemented in Terms of Assign(const ParserByteCode &a_ByteCode)
+   */
+   ParserByteCode::ParserByteCode(const ParserByteCode &a_ByteCode)
+-    :mc_iSizeVal( sizeof(value_type)/sizeof(map_type) )
+-    ,mc_iSizePtr( sizeof(value_type*) / sizeof(map_type) )
++    :m_iStackPos(0)
++    ,mc_iSizeVal( (int)(std::max(sizeof(value_type), sizeof(value_type*)) / sizeof(map_type)) )
++    ,mc_iSizePtr( std::max( (int)sizeof(value_type*) / (int)sizeof(map_type), 1 ) )
+     ,mc_iSizeValEntry( 2 + mc_iSizeVal)
+   {
+     Assign(a_ByteCode);
+@@ -170,8 +174,11 @@ namespace mu
+     m_vBase.push_back( ++m_iStackPos );
+     m_vBase.push_back( cmVAL );
+ 
++    // The value is stored at the start of the entry; the rest of the entry (padding up to a pointer) is zero.
++    map_type aWords[(sizeof(value_type) > sizeof(value_type*) ? sizeof(value_type) : sizeof(value_type*)) / sizeof(map_type)] = {};
++    memcpy(aWords, &a_fVal, sizeof(a_fVal));
+     for (int i=0; i<mc_iSizeVal; ++i)
+-      m_vBase.push_back( *(reinterpret_cast<map_type*>(&a_fVal) + i) );
++      m_vBase.push_back( aWords[i] );
+   }
+ 
+   //---------------------------------------------------------------------------
+-- 
+2.47.3
+
