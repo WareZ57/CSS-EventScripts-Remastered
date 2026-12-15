@@ -67,8 +67,10 @@ Windows servers are not supported (see [Limitations](#limitations)).
 
 ## Installation
 
-1. Download the repository (**Code → Download ZIP**, or `git clone`).
-2. Copy the `cstrike/` folder of the repository over the `cstrike/` folder of your server (merge the folders; nothing of
+1. Download the zip for your server from [**Releases**](https://github.com/WareZ57/CSS-EventScripts-Remastered/releases/latest):
+   `...-linux-x86.zip` for the 32-bit server (`srcds_linux`), `...-linux-x64.zip` for the 64-bit server
+   (`srcds_linux64`). The whole repository (**Code → Download ZIP**, or `git clone`) holds both.
+2. Copy its `cstrike/` folder over the `cstrike/` folder of your server (merge the folders; nothing of
    the game is overwritten).
 3. Restart the server.
 
@@ -78,8 +80,8 @@ That's it. Check in the server console:
 plugin_print
 ```
 
-It must list `Mattie's EventScripts, http://www.eventscripts.com, Version:2.1.1.379`. The engine also tries the build of
-the other architecture and prints two lines for it, which are expected: `failed to dlopen ... wrong ELF class: ELFCLASS64`
+It must list `Mattie's EventScripts, http://www.eventscripts.com, Version:2.1.1.379`. With the whole repository, the engine
+also tries the build of the other architecture and prints two lines for it, which are expected: `failed to dlopen ... wrong ELF class: ELFCLASS64`
 then `Unable to load plugin "addons/mattie_eventscripts_x64"` on the 32-bit server (`ELFCLASS32` and `"addons/es_shim"`
 on the 64-bit server). On the 32-bit server, the console also shows the loader at work at startup:
 
