@@ -146,11 +146,12 @@ because some of its functions are called with a misaligned stack.
   - After `killserver`, `plugin_load` is accepted, but EventScripts never shuts its Python interpreter down: `libpython`
     is opened with `RTLD_GLOBAL` and never closed, and `Py_Finalize` is never called.
   - 32-bit: ES is still in memory and its `Load` runs a second time. Python is not started again (corelib reports
-    "might already be loaded"), and ES's console commands are not registered again (`Unknown command "es_xdoblock"`),
-    because `ConVar_Register` empties its list at the first registration. One attempt out of two crashed the server.
+    "might already be loaded"), and ES's console commands are not registered again (`es_xdbgmsg` no longer answers,
+    `Unknown command "es_xdoblock"`): tier1's `ConVar_Register` empties its list of commands at the first registration.
+    In another attempt the server crashed between `killserver` and `plugin_load`, before ES printed anything.
   - 64-bit: the library was unloaded, so the new copy starts Python again inside the interpreter that is still alive
-    (each `sys.path` entry appears twice), and the server crashes while `es_corelib` loads: the `es` module imported by
-    the first copy still points into the unloaded one.
+    (each `sys.path` entry appears twice), and the server crashes while `es_corelib` loads, most likely because the `es`
+    module imported by the first copy still points into the unloaded one.
 - **Why it is not fixed in the shim.** Hiding `Py_InitModule4` from the extension modules (symbol visibility, no global
   promotion, ES's own reference redirected like `printf`) would let the 32-bit library be unloaded, but a reload would
   then crash like the 64-bit build: the interpreter in `libpython2.5.so.1.0` and its modules stay alive either way. A
