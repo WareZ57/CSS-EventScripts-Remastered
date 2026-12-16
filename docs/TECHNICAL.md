@@ -31,8 +31,8 @@ call from the engine it:
 5. forwards `CreateInterface` to ES. The engine then talks to ES directly.
 
 When ES initializes Python, its call to `Py_InitModule4` resolves to the shim (global scope first), which wraps the ES
-functions (bugs 2 and 3) and replaces `es.spawnplayer` (bug 10) before calling the real `Py_InitModule4` of libpython. When the engine unloads the shim, the
-shim's destructor unloads ES (bug 7).
+functions (bugs 2 and 3) and replaces `es.spawnplayer` (bug 10) before calling the real `Py_InitModule4` of libpython. The
+shim's destructor would unload ES with it, but in practice the shim stays loaded after `plugin_unload` (see 7).
 
 The shim is built in the `manylinux2014_i686` image and needs only glibc 2.3.3. It is compiled with `-mstackrealign`
 because some of its functions are called with a misaligned stack.
@@ -131,9 +131,33 @@ because some of its functions are called with a misaligned stack.
 ## 7. Unloading
 
 - **Symptom.** `plugin_unload` left EventScripts in memory.
-- **Fix.** The reference taken to promote the shim is released at once, so the engine can really unload it, and the
-  shim's destructor calls `dlclose` on ES, as when the engine loaded ES directly: its static ConVar/ConCommand
-  destructors run while the engine is alive.
+- **What the shim does.** The reference taken to promote the shim is released at once, and the shim's destructor calls
+  `dlclose` on ES, so that if the engine really unloads the shim, ES's static ConVar/ConCommand destructors run while
+  the engine is alive.
+- **What happens (measured on build 11345315 with release 1.1.0).** `plugin_unload` runs ES's `Unload`: its game event
+  listeners and console commands are removed, ES leaves `plugin_print`, and the server keeps running. The libraries stay
+  in memory, though. The shim is in the global scope and exports `Py_InitModule4`, so every Python extension module
+  loaded afterwards binds that symbol to the shim (16 of them at start, among them `_psyco.so`, which `es.py` imports,
+  `math.so` and `time.so`). glibc then keeps the shim loaded as long as those modules are, and Python never unloads
+  extension modules: the destructor never runs and ES stays mapped. Earlier notes described this as fixed; it is only
+  true when no extension module is loaded, which never happens with the stock `es.py`.
+- **Loading EventScripts again in the same process does not work, on either build.**
+  - The engine refuses `plugin_load` while a map is running: `plugin_load : cannot load a plugin while running a map`.
+  - After `killserver`, `plugin_load` is accepted, but EventScripts never shuts its Python interpreter down: `libpython`
+    is opened with `RTLD_GLOBAL` and never closed, and `Py_Finalize` is never called.
+  - 32-bit: ES is still in memory and its `Load` runs a second time. Python is not started again (corelib reports
+    "might already be loaded"), and ES's console commands are not registered again (`Unknown command "es_xdoblock"`),
+    because `ConVar_Register` empties its list at the first registration. One attempt out of two crashed the server.
+  - 64-bit: the library was unloaded, so the new copy starts Python again inside the interpreter that is still alive
+    (each `sys.path` entry appears twice), and the server crashes while `es_corelib` loads: the `es` module imported by
+    the first copy still points into the unloaded one.
+- **Why it is not fixed in the shim.** Hiding `Py_InitModule4` from the extension modules (symbol visibility, no global
+  promotion, ES's own reference redirected like `printf`) would let the 32-bit library be unloaded, but a reload would
+  then crash like the 64-bit build: the interpreter in `libpython2.5.so.1.0` and its modules stay alive either way. A
+  working reload needs EventScripts itself to shut Python down on unload and start it cleanly on load, which Python 2.5
+  with psyco and loaded addons does not do reliably. Keeping the library in memory is the safer state.
+- **What to do.** Use `plugin_unload` only to stop EventScripts until the next restart. To remove, update or load
+  EventScripts again, stop the server, change the files and start it again.
 
 ## 8. corelib `while`
 

@@ -38,7 +38,8 @@ with `./srcds_run`) on Ubuntu 22.04, and on a Debian 13 server:
 | Timers: `gamethread.delayed` ±9 ms, `es_xdelayed` ±44 ms, `repeat`, firing order, cancelling | 9/9 |
 | SQLite 3.6 from Python (integrity, UTF-8, rollback, persistence, database = memory counters) | 4/4 and 15/15 |
 | UTF-8 text in commands and chat (`"ajoutés à vous"`) | intact |
-| Popups, keymenus, `playerlib`, `usermsg`, `es_give`, props, events, map changes, `plugin_unload` | working |
+| Popups, keymenus, `playerlib`, `usermsg`, `es_give`, props, events, map changes | working |
+| `plugin_unload` | EventScripts stops and the server keeps running; loading it again needs a restart (see [Limitations](#limitations)) |
 | Endurance (bots, map changes, addons reloaded in a loop) | no crash |
 | `es.spawnplayer`, and nested events fired in one command batch (GunGame 5.1 deathmatch and settings changes) | fixed, see [TECHNICAL.md](docs/TECHNICAL.md#10-esspawnplayer-did-nothing) |
 
@@ -147,7 +148,7 @@ each bug was found: [docs/TECHNICAL.md](docs/TECHNICAL.md).
 | `es_keygroupsave`/`es_keygroupload` without a path failed: paths like `cfg//es_x_db.txt` are refused | `//` collapsed in the paths ES builds (283 call sites) |
 | UTF-8 text split in the middle of characters (`ajoutés` → `ajout � �s`): the engine tokenizer uses a signed `char` | Commands re-tokenized from their raw text with unsigned bytes |
 | corelib `while` broken: its alias had the name of a server variable, which the engine now refuses | Alias renamed in `corelib/es_corelib.txt` |
-| `plugin_unload` did not really unload EventScripts | ES unloaded together with the loader |
+| `plugin_unload` left EventScripts in memory | Partly: ES stops, but stays in memory while Python extension modules are loaded, see [TECHNICAL.md](docs/TECHNICAL.md#7-unloading) |
 | `es_install` would download and run whatever `addons.eventscripts.com` serves (dead domain, can change hands) | Every ESAM request refused in `_libs/python/esamlib.py` |
 
 The script changes against the original package are in [`original/changes-vs-bld379.patch`](original/changes-vs-bld379.patch);
@@ -166,6 +167,11 @@ the loader source is [`src/es_shim/es_shim.c`](src/es_shim/es_shim.c).
 - **Old scripts saved in ANSI/Windows-1252**: accents go through EventScripts unchanged but display wrongly for players
   (the game expects UTF-8). Save scripts as UTF-8.
 - **`quit` prints Steam assertions** (`invalid hSteamUser`): the stock server does the same without any plugin.
+- **No reload without a restart**, on both builds. `plugin_unload` stops EventScripts and the server keeps running, but
+  `plugin_load` cannot bring it back in the same process: the engine refuses it while a map runs, and after `killserver`
+  the second load is broken (32-bit: no `es_` console commands; 64-bit: crash), because the Python interpreter survives
+  the unload. To remove or update EventScripts, stop the server, change the files and start it again. Details:
+  [TECHNICAL.md](docs/TECHNICAL.md#7-unloading).
 - Behaviours of EventScripts itself, unchanged since 2013, that addon authors should know (events handled at the end of
   the frame, "noisy" events, variable expansion rules…) are described in [docs/DEVELOPERS.md](docs/DEVELOPERS.md).
 
