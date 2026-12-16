@@ -9,10 +9,11 @@ stopped working long ago: Valve kept updating the engine and the EventScripts we
 closed until November 2026, when Mattie published it under the MIT licence
 ([github.com/Mattie/eventscripts](https://github.com/Mattie/eventscripts)).
 
-This repository brings that last build back to life on the current CS:S (the 2025 engine branch, `ServerVersion 11003710`)
-without modifying the original binary: a small loader (`es_shim.so`) fixes, from the outside, everything that breaks on
-the modern engine, and three script files of the original package are patched. Everything is documented, the sources of
-both the original release and the fixes are included, and the result is a drop-in `cstrike/` folder.
+This repository brings that last build back to life on the current CS:S (the 2025 engine branch,
+`ServerVersion 11003710`; checked again on `11345315`, the update of December 15, 2026, 32-bit and 64-bit) without
+modifying the original binary: a small loader (`es_shim.so`) fixes, from the outside, everything that breaks on the
+modern engine, and three script files of the original package are patched. Everything is documented, the sources of both
+the original release and the fixes are included, and the result is a drop-in `cstrike/` folder.
 
 The same folder also runs on the **64-bit** server (`srcds_linux64`): `mattie_eventscripts_x64.so` is a native build of
 Mattie's source with the fixes made in the source, and Python 2.7. Details: [docs/X64.md](docs/X64.md).
@@ -88,7 +89,8 @@ on the 64-bit server). On the 32-bit server, the console also shows the loader a
 ```
 [es_shim] relocations redirected: printf 283, Tokenize 302, Dispatch 1, ClientCommand 1
 [EventScripts] Loading Mattie's EventScripts Beta 2.1.1.379...
-[es_shim] module es_C: 197 functions wrapped
+[es_shim] es.spawnplayer uses CCSPlayer::RoundRespawn
+[es_shim] module es_C: 196 functions wrapped
 [EventScripts] Loaded successfully.
 ```
 
